@@ -1,5 +1,6 @@
 using Foundation;
 using LocalAuthentication;
+using Microsoft.Maui.ApplicationModel;
 using Security;
 using System.Security.Cryptography;
 
@@ -59,24 +60,36 @@ internal static class LAContextCryptoHelpers
             ? LAPolicy.DeviceOwnerAuthentication
             : LAPolicy.DeviceOwnerAuthenticationWithBiometrics;
 
-        if (!context.CanEvaluatePolicy(policy, out NSError _))
+        if (!context.CanEvaluatePolicy(policy, out NSError canEvaluateError))
         {
             context.Dispose();
-            return (null, "Biometric authentication is not available on this device.");
+            return (null, canEvaluateError is null
+                ? "Biometric authentication is not available on this device."
+                : $"Biometric authentication is not available on this device. {LAContextHelpers.FormatError(canEvaluateError)}");
+        }
+
+        // Without NSFaceIDUsageDescription the system auth UI (CoreAuthUI) is torn down and
+        // EvaluatePolicy fails with the opaque "UI service connection invalidated" (-1000).
+        if (context.BiometryType == LABiometryType.FaceId && !LAContextHelpers.HasFaceIdUsageDescription())
+        {
+            context.Dispose();
+            return (null, $"Face ID requires the '{LAContextHelpers.FaceIdUsageDescriptionKey}' key in your app's Info.plist.");
         }
 
         try
         {
             using (token.Register(() => context.Invalidate()))
             {
-                var (success, nsError) = await context.EvaluatePolicyAsync(policy, localizedReason);
+                // The auth sheet is UI: start it from the main thread so it attaches to the active scene.
+                var (success, nsError) = await MainThread.InvokeOnMainThreadAsync(
+                    () => context.EvaluatePolicyAsync(policy, localizedReason));
                 if (!success)
                 {
                     context.Dispose();
                     // Check cancellation first — a cancelled token produces a generic LAError
                     if (token.IsCancellationRequested)
                         return (null, "Authentication was cancelled.");
-                    return (null, nsError?.ToString() ?? "Authentication failed.");
+                    return (null, nsError is null ? "Authentication failed." : LAContextHelpers.FormatError(nsError));
                 }
             }
         }

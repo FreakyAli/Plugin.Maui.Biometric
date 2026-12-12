@@ -25,7 +25,7 @@ public class SecureBiometricAuthenticationServiceTests
         Assert.IsAssignableFrom<ISecureBiometric>(SecureBiometricAuthenticationService.Default);
     }
 
-    // On net10.0 (no platform), the fallback .net implementation is used.
+    // On net11.0 (no platform), the fallback .net implementation is used.
     // These tests verify that the fallback correctly throws PlatformNotSupportedException.
 
     [Fact]

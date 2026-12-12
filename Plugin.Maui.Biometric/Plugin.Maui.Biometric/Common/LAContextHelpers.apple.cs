@@ -1,9 +1,15 @@
+using Foundation;
 using LocalAuthentication;
 
 namespace Plugin.Maui.Biometric;
 
 internal static class LAContextHelpers
 {
+    internal const string FaceIdUsageDescriptionKey = "NSFaceIDUsageDescription";
+
+    // Error code LocalAuthentication returns when its UI service (CoreAuthUI) connection drops.
+    private const nint UiServiceConnectionInvalidatedCode = -1000;
+
     internal static (BiometricHwStatus status, string? errorMessage) GetBiometricHwStatus()
     {
         using var localAuthContext = new LAContext();
@@ -23,5 +29,20 @@ internal static class LAContextHelpers
         }
 
         return (BiometricHwStatus.Failure, "Biometric authentication failed, " + ownerError?.GetErrorMessage());
+    }
+
+    internal static bool HasFaceIdUsageDescription() =>
+        NSBundle.MainBundle.ObjectForInfoDictionary(FaceIdUsageDescriptionKey) is NSString value
+        && value.Length > 0;
+
+    internal static string FormatError(NSError error)
+    {
+        var message = $"{error.LocalizedDescription} ({error.Domain} {error.Code})";
+        if (error.Code == UiServiceConnectionInvalidatedCode)
+        {
+            message += $" The system authentication UI could not be shown. Make sure '{FaceIdUsageDescriptionKey}' is set in Info.plist" +
+                       " and the app is in the foreground. This can also happen on the iOS Simulator while a debugger is attached.";
+        }
+        return message;
     }
 }

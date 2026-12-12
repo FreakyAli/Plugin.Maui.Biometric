@@ -3,20 +3,24 @@ name: Create a release on NuGet
 on:
   push:
     tags:
-      - "v[0-9]+\\.[0-9]+\\.[0-9]+"
-      - "v[0-9]+\\.[0-9]+\\.[0-9]+-pre"
+      - "v[0-9]+.[0-9]+.[0-9]+"
+      - "v[0-9]+.[0-9]+.[0-9]+-pre"
 
 jobs:
   release-nuget:
     runs-on: windows-latest
 
+    permissions:
+      contents: read
+      id-token: write
+
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Setup .NET
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@v6
         with:
-          dotnet-version: '10.0.x'
-          
+          dotnet-version: '11.0.x'
+
       - name: Restore
         run: dotnet workload restore Plugin.Maui.Biometric\Plugin.Maui.Biometric.sln
 
@@ -38,9 +42,18 @@ jobs:
       - name: Build
         run: dotnet build Plugin.Maui.Biometric\Plugin.Maui.Biometric\Plugin.Maui.Biometric.csproj -c Release
 
+      - name: Test
+        run: dotnet test Plugin.Maui.Biometric\Plugin.Maui.Biometric.Tests\Plugin.Maui.Biometric.Tests.csproj -c Release
+
       - name: Pack NuGet package
         run: |
           dotnet pack Plugin.Maui.Biometric\Plugin.Maui.Biometric\Plugin.Maui.Biometric.csproj -c Release -p:PackageVersion=${{ steps.get_version.outputs.version_without_v }}
+
+      - name: NuGet Trusted Publishing login
+        id: login
+        uses: nuget/login@v1
+        with:
+          user: FreakyAli
 
       - name: Push NuGet package
         shell: pwsh
@@ -54,4 +67,4 @@ jobs:
             throw "Expected exactly one matching .nupkg, found $($nupkgs.Count)"
           }
 
-          dotnet nuget push $nupkgs[0].FullName -s https://api.nuget.org/v3/index.json -k ${{ secrets.NUGET_API_KEY }}
+          dotnet nuget push $nupkgs[0].FullName -s https://api.nuget.org/v3/index.json --api-key ${{ steps.login.outputs.NUGET_API_KEY }}

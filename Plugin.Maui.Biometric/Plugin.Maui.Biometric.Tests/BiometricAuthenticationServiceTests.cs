@@ -25,7 +25,7 @@ public class BiometricAuthenticationServiceTests
         Assert.IsAssignableFrom<IBiometric>(BiometricAuthenticationService.Default);
     }
 
-    // On net10.0 (no platform), the fallback implementation is used.
+    // On net11.0 (no platform), the fallback implementation is used.
     // These tests verify that the fallback correctly reports no support.
 
     [Fact]
