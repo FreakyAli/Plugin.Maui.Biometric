@@ -16,7 +16,7 @@ A biometric plugin for .NET MAUI
 | Support       | OS            |
 | ------------- |:-------------:|
 | iOS             | iOS 15.0 + |
-| macOS    | macOS 12.0+|
+| macOS    | macOS 14.0+ (Mac Catalyst 17.0)|
 | Android    | API 26+ (Oreo) | 
 | Windows    | v.10.0.17763.0 |
 
