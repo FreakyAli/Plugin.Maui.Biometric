@@ -103,7 +103,6 @@ internal partial class BiometricService
         return message;
     }
 
-
     public partial Task<BiometricType[]> GetEnrolledBiometricTypesAsync()
     {
         var localAuthContext = new LAContext();
