@@ -51,7 +51,12 @@ No runtime permission requests are needed, and this is it, you're ready to use o
 
 ## Documentation: 
 
-Visit our [wiki for the documentation](https://github.com/FreakyAli/Plugin.Maui.Biometric/wiki)
+- [Getting started](docs/getting-started.md): install, platform setup and a complete example
+- [API reference](docs/api-reference.md)
+- [Platform behavior](docs/platform-behavior.md): how each platform handles requests and status values
+- [llms.txt](llms.txt): a summary for AI coding assistants
+
+More in the [wiki](https://github.com/FreakyAli/Plugin.Maui.Biometric/wiki).
 
 ## Activity 
 
