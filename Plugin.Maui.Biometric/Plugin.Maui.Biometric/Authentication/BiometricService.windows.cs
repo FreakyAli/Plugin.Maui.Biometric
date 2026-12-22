@@ -27,7 +27,7 @@ internal partial class BiometricService
             var availability = await UserConsentVerifier.CheckAvailabilityAsync();
             if (availability == UserConsentVerifierAvailability.Available)
             {
-                var authStatus = await UserConsentVerifier.RequestVerificationAsync(request.Description);
+                var authStatus = await WindowsHelloConsentHelpers.RequestVerificationAsync(request.Description);
                 if (authStatus == UserConsentVerificationResult.Verified)
                 {
                     return new AuthenticationResponse

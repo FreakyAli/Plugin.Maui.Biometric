@@ -113,6 +113,36 @@ public class KeyCreationHelpersTests
         Assert.Contains("GCM", result.ErrorMessage);
     }
 
+    [Theory]
+    [InlineData(Padding.Pkcs7)]
+    [InlineData(Padding.Pkcs1)]
+    [InlineData(Padding.Oaep)]
+    public void CtrWithNonNonePadding_ReturnsFailure(Padding padding)
+    {
+        var options = ValidAes();
+        options.BlockMode = BlockMode.Ctr;
+        options.Padding   = padding;
+
+        var result = Validate("key", options);
+
+        Assert.False(result.WasSuccessful);
+        Assert.Contains("CTR", result.ErrorMessage);
+    }
+
+    [Theory]
+    [InlineData(BlockMode.Ctr, Padding.None)]
+    [InlineData(BlockMode.Cbc, Padding.Pkcs7)]
+    public void StreamAndPaddedModes_ValidCombinations_Succeed(BlockMode blockMode, Padding padding)
+    {
+        var options = ValidAes();
+        options.BlockMode = blockMode;
+        options.Padding   = padding;
+
+        var result = Validate("key", options);
+
+        Assert.True(result.WasSuccessful);
+    }
+
     [Fact]
     public void GcmWithNonePadding_IsNotBlockedByRule4()
     {
@@ -230,6 +260,44 @@ public class KeyCreationHelpersTests
         options.BlockMode = BlockMode.None;
 
         var result = Validate("key", options);
+
+        Assert.True(result.WasSuccessful);
+    }
+
+    // ── RSA encrypt/decrypt requires OAEP or PKCS1 padding ───────────────────
+
+    [Theory]
+    [InlineData(CryptoOperation.Encrypt)]
+    [InlineData(CryptoOperation.Decrypt)]
+    [InlineData(CryptoOperation.Encrypt | CryptoOperation.Decrypt)]
+    public void RsaEncryptWithoutPadding_ReturnsFailure(CryptoOperation operation)
+    {
+        var options = ValidRsa();
+        options.Operation = operation;
+        options.Padding   = Padding.None;
+
+        var result = Validate("key", options);
+
+        Assert.False(result.WasSuccessful);
+        Assert.Contains("OAEP or PKCS1", result.ErrorMessage);
+    }
+
+    [Fact]
+    public void RsaEncryptWithPkcs1_Succeeds()
+    {
+        var options = ValidRsa();
+        options.Operation = CryptoOperation.Encrypt | CryptoOperation.Decrypt;
+        options.Padding   = Padding.Pkcs1;
+
+        var result = Validate("key", options);
+
+        Assert.True(result.WasSuccessful);
+    }
+
+    [Fact]
+    public void RsaSignWithoutPadding_Succeeds()
+    {
+        var result = Validate("key", ValidRsa());
 
         Assert.True(result.WasSuccessful);
     }

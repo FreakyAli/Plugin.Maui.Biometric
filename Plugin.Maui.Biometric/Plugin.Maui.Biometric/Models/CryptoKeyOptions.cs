@@ -9,8 +9,8 @@ namespace Plugin.Maui.Biometric;
 ///     Larger keys (RSA 3072/4096, EC P-384/P-521) fall back to TEE or software.</item>
 ///   <item><b>Apple Secure Enclave:</b> Only supports EC P-256.
 ///     RSA and larger EC keys are stored in the Keychain (not Secure Enclave).</item>
-///   <item><b>Windows:</b> RSA/EC keys support signing only (not encrypt/decrypt).
-///     TPM 1.2 devices only support RSA; TPM 2.0 supports RSA + EC.</item>
+///   <item><b>Windows:</b> Windows Hello keys are always RSA-2048 and support signing only
+///     (not encrypt/decrypt). EC and other RSA sizes are rejected.</item>
 /// </list>
 /// </para>
 /// </summary>
@@ -20,7 +20,7 @@ public sealed class CryptoKeyOptions
     /// Algorithm to be used for the key. Defaults to AES.
     /// <para><b>Android:</b> AES, RSA, and EC are supported.</para>
     /// <para><b>iOS/macOS:</b> AES (Keychain), EC P-256 (Secure Enclave), RSA (Keychain).</para>
-    /// <para><b>Windows:</b> AES (PasswordVault), RSA/EC (Windows Hello — signing only).</para>
+    /// <para><b>Windows:</b> AES (PasswordVault), RSA-2048 (Windows Hello — signing only).</para>
     /// </summary>
     public KeyAlgorithm Algorithm { get; set; } = KeyAlgorithm.Aes;
 
@@ -42,7 +42,12 @@ public sealed class CryptoKeyOptions
 
     /// <summary>
     /// Require biometric or device authentication for usage.
-    /// When <c>true</c>, the key can only be used after the user authenticates with biometric or device credential.
+    /// When <c>true</c>, the key can only be used after the user authenticates.
+    /// <para><b>Android 11+ (API 30+):</b> the key accepts a Class 3 biometric or the device credential
+    /// (PIN/pattern/password); the device credential is only offered when the request sets
+    /// <see cref="BaseAuthenticationRequest.AllowPasswordAuth"/>.</para>
+    /// <para><b>Android 8–10 (API 26–29):</b> the key accepts Class 3 biometrics only.</para>
+    /// <para><b>iOS/macOS:</b> the key accepts biometrics only (<c>BiometryCurrentSet</c>).</para>
     /// </summary>
     public bool RequireUserAuthentication { get; set; } = true;
 
@@ -50,10 +55,12 @@ public sealed class CryptoKeyOptions
     /// When <c>true</c>, key creation will fail if hardware-backed security (StrongBox, TEE,
     /// Secure Enclave, TPM) is not available. When <c>false</c> (default), the platform may
     /// fall back to software-backed storage (DPAPI on Windows, Keychain on Apple, Software keystore on Android).
-    /// <para><b>Android:</b> Fails if the reported security level is "Software".</para>
-    /// <para><b>iOS/macOS:</b> Only enforced for EC keys (Secure Enclave). AES and RSA keys are always Keychain-backed.</para>
+    /// <para><b>Android:</b> Fails (and deletes the created key) unless the key is reported as StrongBox,
+    /// TEE or hardware-backed. A security level that cannot be determined counts as not hardware-backed.</para>
+    /// <para><b>iOS/macOS:</b> Only satisfiable by EC P-256 keys (Secure Enclave). AES, RSA and larger EC keys
+    /// are always Keychain-backed, so requesting hardware backing for them fails.</para>
     /// <para><b>Windows:</b> AES keys always use PasswordVault (DPAPI, software). Setting this to <c>true</c>
-    /// with AES on Windows will fail. RSA/EC keys use Windows Hello (TPM-backed where available).</para>
+    /// with AES on Windows will fail. RSA keys use Windows Hello and must pass TPM attestation.</para>
     /// </summary>
     public bool RequireHardwareBacking { get; set; }
 

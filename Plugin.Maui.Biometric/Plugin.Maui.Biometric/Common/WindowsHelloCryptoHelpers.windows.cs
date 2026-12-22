@@ -49,7 +49,7 @@ internal static class WindowsHelloCryptoHelpers
 
         try
         {
-            var result = await UserConsentVerifier.RequestVerificationAsync(message);
+            var result = await WindowsHelloConsentHelpers.RequestVerificationAsync(message);
             return result == UserConsentVerificationResult.Verified
                 ? (true, null)
                 : (false, $"Authentication failed: {result}");

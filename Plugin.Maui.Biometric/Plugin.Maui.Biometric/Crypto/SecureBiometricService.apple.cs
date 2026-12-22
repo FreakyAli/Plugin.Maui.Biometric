@@ -13,14 +13,22 @@ internal partial class SecureBiometricService
             return Task.FromResult(KeyOperationResult.Failure(
                 $"Hardware backing is only available for EC keys on Apple platforms. {options.Algorithm} keys are stored in the Keychain (software-backed)."));
 
-        // EC with RequireHardwareBacking needs Secure Enclave
-        if (options.RequireHardwareBacking && options.Algorithm == KeyAlgorithm.Ec &&
-            !AppleKeychainHelpers.IsSecureEnclaveAvailable())
+        // EC with RequireHardwareBacking needs the Secure Enclave, which only supports P-256
+        if (options.RequireHardwareBacking && !AppleKeychainHelpers.IsSecureEnclaveEligible(options))
+            return Task.FromResult(KeyOperationResult.Failure(
+                $"Hardware backing on Apple platforms requires an EC P-256 key; EC P-{options.KeySize} keys are stored in the Keychain (software-backed)."));
+
+        if (options.RequireHardwareBacking && !AppleKeychainHelpers.IsSecureEnclaveAvailable())
             return Task.FromResult(KeyOperationResult.Failure(
                 "Hardware-backed security is required but the Secure Enclave is not available on this device."));
 
         try
         {
+            // The Keychain accepts duplicate RSA/EC items with the same tag, so check up front
+            // (mirrors Android, where one alias covers every key type).
+            if (AppleKeychainHelpers.IsKeyPresent(keyId))
+                return Task.FromResult(KeyOperationResult.Failure($"Key '{keyId}' already exists."));
+
             var result = options.Algorithm == KeyAlgorithm.Aes
                 ? AppleKeychainHelpers.CreateSymmetricKey(keyId, options)
                 : AppleKeychainHelpers.CreateAsymmetricKey(keyId, options);

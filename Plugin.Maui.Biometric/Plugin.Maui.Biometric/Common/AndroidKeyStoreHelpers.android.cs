@@ -1,6 +1,7 @@
 using Java.Security;
 using Javax.Crypto;
 using Android.Security.Keystore;
+using Android.Runtime;
 
 namespace Plugin.Maui.Biometric;
 
@@ -21,22 +22,9 @@ internal class AndroidKeyStoreHelpers
             }
 
             var keyGenSpecBuilder = new KeyGenParameterSpec.Builder(keyId, purpose)
-                .SetKeySize(options.KeySize)
-                .SetUserAuthenticationRequired(options.RequireUserAuthentication);
+                .SetKeySize(options.KeySize);
 
-            // Biometric-specific configuration  
-            if (options.RequireUserAuthentication)
-            {
-                // Per-operation auth this will accept BOTH biometric AND device credential 
-                // (PIN/password/pattern)                                                
-                // There's no way to restrict to biometric-only in the KeyStore on API 26-29
-                if (Android.OS.Build.VERSION.SdkInt <= Android.OS.BuildVersionCodes.Q)
-                {
-#pragma warning disable CA1422
-                    keyGenSpecBuilder.SetUserAuthenticationValidityDurationSeconds(-1);
-#pragma warning restore CA1422
-                }
-            }
+            ApplyUserAuthentication(keyGenSpecBuilder, options);
 
             // Algorithm-specific configuration
             if (options.Algorithm == KeyAlgorithm.Aes)
@@ -116,19 +104,9 @@ internal class AndroidKeyStoreHelpers
             }
 
             var keyGenSpecBuilder = new KeyGenParameterSpec.Builder(keyId, purpose)
-                .SetKeySize(options.KeySize)
-                .SetUserAuthenticationRequired(options.RequireUserAuthentication);
+                .SetKeySize(options.KeySize);
 
-            // Biometric-specific configuration
-            if (options.RequireUserAuthentication)
-            {
-                if (Android.OS.Build.VERSION.SdkInt <= Android.OS.BuildVersionCodes.Q)
-                {
-#pragma warning disable CA1422
-                    keyGenSpecBuilder.SetUserAuthenticationValidityDurationSeconds(-1);
-#pragma warning restore CA1422
-                }
-            }
+            ApplyUserAuthentication(keyGenSpecBuilder, options);
 
             // Algorithm-specific configuration
             if (options.Algorithm == KeyAlgorithm.Rsa)
@@ -136,7 +114,7 @@ internal class AndroidKeyStoreHelpers
                 keyGenSpecBuilder
                     .SetEncryptionPaddings(MapPadding(options.Padding))
                     .SetSignaturePaddings(KeyProperties.SignaturePaddingRsaPkcs1)
-                    .SetDigests(MapDigest(options.Digest));
+                    .SetDigests(MapRsaDigests(options));
             }
             else if (options.Algorithm == KeyAlgorithm.Ec)
             {
@@ -186,22 +164,36 @@ internal class AndroidKeyStoreHelpers
         }
     }
 
+    /// <summary>
+    /// Per-operation authentication.
+    /// <para>API 30+: Class 3 biometric <b>or</b> device credential (PIN/pattern/password). Which of
+    /// these the user is offered is decided per request by <c>AllowPasswordAuth</c>.</para>
+    /// <para>API 26–29: Class 3 biometric only, because a CryptoObject cannot be combined with
+    /// DEVICE_CREDENTIAL before API 30; encrypt/decrypt rejects <c>AllowPasswordAuth</c> there.</para>
+    /// </summary>
+    private static void ApplyUserAuthentication(KeyGenParameterSpec.Builder builder, CryptoKeyOptions options)
+    {
+        builder.SetUserAuthenticationRequired(options.RequireUserAuthentication);
+        if (!options.RequireUserAuthentication)
+            return;
+
+        if (OperatingSystem.IsAndroidVersionAtLeast(30))
+        {
+            builder.SetUserAuthenticationParameters(0,
+                KeyPropertiesAuthType.BiometricStrong | KeyPropertiesAuthType.DeviceCredential);
+        }
+        else
+        {
+#pragma warning disable CA1422
+            builder.SetUserAuthenticationValidityDurationSeconds(-1);
+#pragma warning restore CA1422
+        }
+    }
+
     internal static string GetVersionBasedSecurityLevel(IKey? key, bool strongBoxAttempted)
     {
-        KeyInfo? keyInfo = null;
-
-        if (key is ISecretKey secretKey)
-        {
-            using var keyFactory = SecretKeyFactory.GetInstance(secretKey.Algorithm, KeyStoreName);
-            using var keySpec = keyFactory?.GetKeySpec(secretKey, Java.Lang.Class.FromType(typeof(KeyInfo)));
-            keyInfo = keySpec as KeyInfo;
-        }
-        else if (key is IPrivateKey privateKey)
-        {
-            using var keyFactory = KeyFactory.GetInstance(privateKey.Algorithm, KeyStoreName);
-            using var keySpec = keyFactory?.GetKeySpec(privateKey, Java.Lang.Class.FromType(typeof(KeyInfo)));
-            keyInfo = keySpec as KeyInfo;
-        }
+        // Disposed when this method returns, after all KeyInfo reads.
+        using var keyInfo = GetKeyInfo(key);
 
         if (keyInfo is null)
             return "Unknown";
@@ -228,6 +220,25 @@ internal class AndroidKeyStoreHelpers
         }
     }
 
+    private static KeyInfo? GetKeyInfo(IKey? key)
+    {
+        var keyInfoClass = Java.Lang.Class.FromType(typeof(KeyInfo));
+
+        if (key is ISecretKey secretKey)
+        {
+            using var keyFactory = SecretKeyFactory.GetInstance(secretKey.Algorithm, KeyStoreName);
+            return keyFactory?.GetKeySpec(secretKey, keyInfoClass)?.JavaCast<KeyInfo>();
+        }
+
+        if (key is IPrivateKey privateKey)
+        {
+            using var keyFactory = KeyFactory.GetInstance(privateKey.Algorithm, KeyStoreName);
+            return keyFactory?.GetKeySpec(privateKey, keyInfoClass)?.JavaCast<KeyInfo>();
+        }
+
+        return null;
+    }
+
     internal static string GetActualSecurityLevel(string keyId, bool strongBoxAttempted)
     {
         try
@@ -252,8 +263,29 @@ internal class AndroidKeyStoreHelpers
         _ => KeyProperties.KeyAlgorithmAes // Default to AES
     };
 
-    internal static string MapTransformation(string keyAlgorithm, string blockMode, string encryptionPadding)
-    => $"{keyAlgorithm}/{blockMode}/{encryptionPadding}";
+    internal static string MapTransformation(KeyAlgorithm algorithm, BlockMode blockMode, Padding padding)
+    {
+        // RSA has no block mode; JCA spells that "ECB" in RSA transformations.
+        var mode = algorithm == KeyAlgorithm.Rsa ? KeyProperties.BlockModeEcb : MapBlockMode(blockMode);
+        return $"{MapKeyAlgorithm(algorithm)}/{mode}/{MapPadding(padding)}";
+    }
+
+    /// <summary>
+    /// Fails closed: only levels positively identified as secure hardware count.
+    /// "Software" and "Unknown" (level could not be read) are both treated as not hardware-backed.
+    /// </summary>
+    internal static bool IsHardwareBacked(string? securityLevelName) =>
+        securityLevelName is "StrongBox" or "TEE" ||
+        securityLevelName?.StartsWith("Hardware-backed", StringComparison.Ordinal) == true;
+
+    /// <summary>RSA OAEP encryption uses SHA-256, so the key must authorize it alongside the requested digest.</summary>
+    private static string[] MapRsaDigests(CryptoKeyOptions options)
+    {
+        var digest = MapDigest(options.Digest);
+        return options.Padding == Padding.Oaep && digest != KeyProperties.DigestSha256
+            ? [digest, KeyProperties.DigestSha256]
+            : [digest];
+    }
 
     internal static KeyStorePurpose MapPurpose(CryptoOperation operation)
     {

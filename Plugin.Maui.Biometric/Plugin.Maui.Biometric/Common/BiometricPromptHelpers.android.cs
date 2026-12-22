@@ -7,6 +7,7 @@ using AndroidX.Core.Content;
 using Javax.Crypto;
 using Javax.Crypto.Spec;
 using Java.Security;
+using Java.Security.Spec;
 
 namespace Plugin.Maui.Biometric;
 
@@ -53,35 +54,71 @@ internal static class BiometricPromptHelpers
             ?? throw new InvalidOperationException($"Key '{keyId}' could not be retrieved from KeyStore.");
     }
 
-    private static Cipher InitCipher(string transformation, CipherMode mode, IKey key,
-        BlockMode blockMode, byte[]? iv = null)
+    private static Cipher InitCipher(SecureAuthenticationRequest request, CipherMode mode, IKey key)
     {
-        var cipher = Cipher.GetInstance(transformation)
+        var cipher = Cipher.GetInstance(request.Transformation)
             ?? throw new InvalidOperationException("Failed to create cipher.");
 
-        if (mode == CipherMode.DecryptMode && iv != null)
-        {
-            if (iv.Length == 0)
-                throw new InvalidOperationException("IV cannot be empty for decryption.");
-
-            // GCM requires GCMParameterSpec (with tag length); other modes use IvParameterSpec
-            if (blockMode == Biometric.BlockMode.Gcm)
-            {
-                var spec = new GCMParameterSpec(128, iv); // 128-bit auth tag
-                cipher.Init(mode, key, spec);
-            }
-            else
-            {
-                var spec = new IvParameterSpec(iv);
-                cipher.Init(mode, key, spec);
-            }
-        }
-        else
-        {
+        var spec = GetParameterSpec(request, mode);
+        if (spec is null)
             cipher.Init(mode, key);
-        }
+        else
+            cipher.Init(mode, key, spec);
 
         return cipher;
+    }
+
+    private static IAlgorithmParameterSpec? GetParameterSpec(SecureAuthenticationRequest request, CipherMode mode)
+    {
+        if (request.Algorithm == KeyAlgorithm.Rsa)
+        {
+            // OAEP with SHA-256, MGF1 with SHA-1: AndroidKeyStore only supports SHA-1 for MGF1
+            // before API 34, and the same explicit spec must be used on both encrypt and decrypt.
+            return request.Padding == Padding.Oaep
+                ? new OAEPParameterSpec("SHA-256", "MGF1", MGF1ParameterSpec.Sha1, PSource.PSpecified.Default)
+                : null;
+        }
+
+        if (mode != CipherMode.DecryptMode)
+            return null;
+
+        // IV presence is validated by ProcessCryptoAsync before the cipher is created.
+        // GCM requires GCMParameterSpec (with tag length); other modes use IvParameterSpec
+        return request.BlockMode == BlockMode.Gcm
+            ? new GCMParameterSpec(128, request.IV!) // 128-bit auth tag
+            : new IvParameterSpec(request.IV!);
+    }
+
+    /// <summary>
+    /// RSA encryption only needs the public key, which the Keystore does not gate behind
+    /// user authentication, so no prompt is shown (mirrors the Apple implementation).
+    /// </summary>
+    private static SecureAuthenticationResponse EncryptWithPublicKey(SecureAuthenticationRequest request)
+    {
+        using var keyStore = KeyStore.GetInstance(AndroidKeyStoreHelpers.KeyStoreName)
+            ?? throw new InvalidOperationException("Failed to access Android KeyStore.");
+
+        keyStore.Load(null);
+
+        using var certificate = keyStore.GetCertificate(request.KeyId)
+            ?? throw new InvalidOperationException($"Key with alias '{request.KeyId}' does not exist.");
+
+        // Copy the public key out of AndroidKeyStore so the default provider performs the
+        // operation without the Keystore key's digest restrictions.
+        var encoded = certificate.PublicKey?.GetEncoded()
+            ?? throw new InvalidOperationException($"Key '{request.KeyId}' has no public key.");
+
+        using var keyFactory = KeyFactory.GetInstance(Android.Security.Keystore.KeyProperties.KeyAlgorithmRsa)
+            ?? throw new InvalidOperationException("Failed to create RSA key factory.");
+        using var publicKey = keyFactory.GeneratePublic(new X509EncodedKeySpec(encoded))
+            ?? throw new InvalidOperationException($"Failed to load public key for '{request.KeyId}'.");
+
+        using var cipher = InitCipher(request, CipherMode.EncryptMode, publicKey);
+        var cipherData = cipher.DoFinal(request.InputData);
+
+        return cipherData is null || cipherData.Length == 0
+            ? SecureAuthenticationResponse.Failure("RSA encryption produced no output.")
+            : SecureAuthenticationResponse.Success(cipherData);
     }
 
     private static (Activity activity, IExecutor executor) GetActivityAndExecutor()
@@ -100,9 +137,10 @@ internal static class BiometricPromptHelpers
     /// Builds a <see cref="BiometricPrompt.PromptInfo"/> from any <see cref="BaseAuthenticationRequest"/>.
     /// Shared between standard biometric auth and secure crypto auth flows.
     /// </summary>
-    internal static BiometricPrompt.PromptInfo BuildPromptInfo(BaseAuthenticationRequest request)
+    internal static BiometricPrompt.PromptInfo BuildPromptInfo(BaseAuthenticationRequest request,
+        bool requireStrongBiometric = false)
     {
-        var strength = request.AuthStrength == AuthenticatorStrength.Strong
+        var strength = requireStrongBiometric || request.AuthStrength == AuthenticatorStrength.Strong
             ? BiometricManager.Authenticators.BiometricStrong
             : BiometricManager.Authenticators.BiometricWeak;
 
@@ -113,9 +151,10 @@ internal static class BiometricPromptHelpers
 
         if (request.AllowPasswordAuth)
         {
-            // BiometricWeak | DeviceCredential is not a supported combination on Android.
-            // Enforce BiometricStrong when combining with DeviceCredential.
-            var credentialStrength = BiometricManager.Authenticators.BiometricStrong;
+            // BiometricStrong | DeviceCredential is unsupported on API 28-29 (AndroidX throws on Build()).
+            // BiometricWeak | DeviceCredential works on every API level, so use it there.
+            var isApi28Or29 = OperatingSystem.IsAndroidVersionAtLeast(28) && !OperatingSystem.IsAndroidVersionAtLeast(30);
+            var credentialStrength = isApi28Or29 ? BiometricManager.Authenticators.BiometricWeak : strength;
             builder.SetAllowedAuthenticators(credentialStrength | BiometricManager.Authenticators.DeviceCredential);
         }
         else
@@ -135,19 +174,32 @@ internal static class BiometricPromptHelpers
         if (validationResult != null)
             return validationResult;
 
-        // Reject null/empty IV for decrypt before touching the keystore
-        if (mode == CipherMode.DecryptMode && (request.IV is null || request.IV.Length == 0))
+        // A CryptoObject cannot be combined with DeviceCredential before API 30, and keys created
+        // there are biometric-only. On API 30+ the prompt offers BiometricStrong | DeviceCredential.
+        if (request.AllowPasswordAuth && !OperatingSystem.IsAndroidVersionAtLeast(30))
+            return SecureAuthenticationResponse.Failure(
+                "AllowPasswordAuth for encrypt/decrypt requires Android 11 (API 30) or later; " +
+                "on older versions keys can only be unlocked with biometrics.");
+
+        var isRsa = request.Algorithm == KeyAlgorithm.Rsa;
+        if (isRsa && request.Padding is not (Padding.Oaep or Padding.Pkcs1))
+            return SecureAuthenticationResponse.Failure("RSA encryption requires OAEP or PKCS1 padding.");
+
+        // Reject null/empty IV for symmetric decrypt before touching the keystore
+        if (!isRsa && mode == CipherMode.DecryptMode && (request.IV is null || request.IV.Length == 0))
             return SecureAuthenticationResponse.Failure("IV is required for decryption.");
 
         try
         {
+            if (isRsa && mode == CipherMode.EncryptMode)
+                return EncryptWithPublicKey(request);
+
             using var key = GetKeyFromStore(request.KeyId);
-            using var cipher = InitCipher(request.Transformation, mode, key,
-                request.BlockMode,
-                mode == CipherMode.DecryptMode ? request.IV : null);
+            using var cipher = InitCipher(request, mode, key);
 
             var (activity, executor) = GetActivityAndExecutor();
-            var promptInfo = BuildPromptInfo(request);
+            // Crypto-based auth requires Class 3 biometrics; AndroidX rejects a CryptoObject with BIOMETRIC_WEAK.
+            var promptInfo = BuildPromptInfo(request, requireStrongBiometric: true);
             var authCallback = new SecureAuthCallback
             {
                 Request = request,
@@ -157,22 +209,33 @@ internal static class BiometricPromptHelpers
             using var biometricPrompt = new BiometricPrompt(activity, executor, authCallback);
             using var cryptoObject = new BiometricPrompt.CryptoObject(cipher);
 
-            // Handle already-cancelled token before showing the prompt
-            if (token.IsCancellationRequested)
-            {
-                authCallback.Response.TrySetResult(
-                    SecureAuthenticationResponse.Failure("Operation was cancelled."));
-                return await authCallback.Response.Task;
-            }
+            // The gate orders cancellation against prompt start: if cancellation wins (including
+            // a token already cancelled, whose callback runs synchronously inside Register), the
+            // prompt never starts; if the prompt started first, the callback dismisses it.
+            var gate = new object();
+            var cancelled = false;
+            var started = false;
 
             using (token.Register(() =>
             {
-                biometricPrompt.CancelAuthentication();
+                lock (gate)
+                {
+                    cancelled = true;
+                    if (started)
+                        biometricPrompt.CancelAuthentication();
+                }
                 authCallback.Response.TrySetResult(
                     SecureAuthenticationResponse.Failure("Operation was cancelled."));
             }))
             {
-                biometricPrompt.Authenticate(promptInfo, cryptoObject);
+                lock (gate)
+                {
+                    if (!cancelled)
+                    {
+                        biometricPrompt.Authenticate(promptInfo, cryptoObject);
+                        started = true;
+                    }
+                }
                 return await authCallback.Response.Task;
             }
         }

@@ -12,15 +12,20 @@ namespace Plugin.Maui.Biometric;
 /// <list type="bullet">
 ///   <item>Keys are stored in the Android KeyStore with StrongBox (API 28+) or TEE fallback.</item>
 ///   <item>AES keys are created via <c>KeyGenerator</c>; RSA/EC keys via <c>KeyPairGenerator</c>.</item>
-///   <item>Encrypt/Decrypt operations are cryptographically bound to biometric auth via <c>BiometricPrompt.CryptoObject</c>
-///     — the cipher <b>cannot</b> be used without completing biometric authentication.</item>
+///   <item>Encrypt/Decrypt operations are cryptographically bound to user auth via <c>BiometricPrompt.CryptoObject</c>
+///     — the cipher <b>cannot</b> be used without completing authentication.</item>
+///   <item><b>Device credential fallback differs by version:</b> on API 30+ keys accept a Class 3 biometric or the
+///     device credential, and <see cref="BaseAuthenticationRequest.AllowPasswordAuth"/> offers the PIN/pattern/password.
+///     On API 26–29 keys are biometric-only and encrypt/decrypt requests with <c>AllowPasswordAuth</c> fail.
+///     Keys created by earlier plugin versions on API 30+ are biometric-only; recreate them to allow the device credential.</item>
 ///   <item><b>StrongBox limitations:</b> Only supports AES 128/256, RSA 2048, and EC P-256.
 ///     Larger keys (RSA 3072/4096, EC P-384/P-521) fall back to TEE or software.
 ///     StrongBox is slower and supports fewer concurrent operations.
 ///     See: <see href="https://developer.android.com/privacy-and-security/keystore"/></item>
 ///   <item><b>Sign/Verify:</b> Not yet implemented — returns a failure response.</item>
 ///   <item><b>Per-operation auth:</b> On API 26–29, uses the deprecated
-///     <c>SetUserAuthenticationValidityDurationSeconds(-1)</c>; on API 30+ per-operation auth is the default.</item>
+///     <c>SetUserAuthenticationValidityDurationSeconds(-1)</c>; on API 30+ uses
+///     <c>SetUserAuthenticationParameters(0, BIOMETRIC_STRONG | DEVICE_CREDENTIAL)</c>.</item>
 /// </list>
 /// </para>
 /// <para>
@@ -38,6 +43,8 @@ namespace Plugin.Maui.Biometric;
 ///   <item><c>LAContext</c> objects consume Secure Enclave resources; avoid holding many key references
 ///     simultaneously. The plugin retrieves keys from the Keychain on demand and releases promptly.</item>
 ///   <item>Sign/Verify support EC and RSA with configurable <see cref="Digest"/> algorithms.</item>
+///   <item>Encrypt/decrypt requests with <see cref="BaseAuthenticationRequest.AllowPasswordAuth"/> fail —
+///     biometric-protected keys cannot be unlocked with the passcode.</item>
 /// </list>
 /// </para>
 /// <para>
@@ -48,14 +55,16 @@ namespace Plugin.Maui.Biometric;
 ///     Unlike Android/Apple, a process running as the same user could access the PasswordVault key
 ///     without biometric authentication.
 ///     See: <see href="https://learn.microsoft.com/en-us/windows/apps/develop/security/windows-hello"/></item>
-///   <item>RSA/EC keys are managed via <c>KeyCredentialManager</c> (Windows Hello), which is TPM-backed
-///     where available (TPM 2.0), with software fallback on devices without a TPM.
+///   <item>RSA keys are managed via <c>KeyCredentialManager</c> (Windows Hello), which always creates
+///     RSA-2048 keys — EC and other RSA sizes are rejected. Keys are TPM-backed where available, with
+///     software fallback on devices without a TPM; <c>RequireHardwareBacking</c> requires TPM attestation.
 ///     Windows Hello keys are user+device scoped, not per-application.</item>
+///   <item>On Windows 11 (build 22000+) the consent prompt is bound to the app's active window via
+///     <c>UserConsentVerifierInterop</c>; on Windows 10 the UWP <c>UserConsentVerifier</c> call is used.</item>
 ///   <item><b>RSA/EC encrypt/decrypt is not supported</b> on Windows — Windows Hello keys only support signing.
 ///     Use AES for encryption. <c>CreateKeyAsync</c> will reject RSA/EC keys that include Encrypt/Decrypt operations.</item>
 ///   <item><b>Windows Hello prompts do not support cancellation</b> — the <see cref="CancellationToken"/>
 ///     is checked between operations but cannot cancel a prompt that is already showing.</item>
-///   <item>TPM 1.2 devices only support RSA; TPM 2.0 supports RSA + EC. Devices without TPM use software keys.</item>
 /// </list>
 /// </para>
 /// </summary>
@@ -70,8 +79,8 @@ public interface ISecureBiometric
     /// <para><b>iOS/macOS:</b> AES via <c>RandomNumberGenerator</c> + Keychain.
     /// EC P-256 keys go to the Secure Enclave; RSA and larger EC keys stay in the Keychain.</para>
     /// <para><b>Windows:</b> AES via <c>RandomNumberGenerator</c> + <c>PasswordVault</c> (DPAPI, not TPM).
-    /// RSA/EC via <c>KeyCredentialManager</c> (TPM-backed where available).
-    /// <b>Windows rejects RSA/EC keys with Encrypt|Decrypt operations</b> — only Sign|Verify is supported.</para>
+    /// RSA-2048 via <c>KeyCredentialManager</c> (TPM-backed where available); EC is not supported.
+    /// <b>Windows rejects RSA keys with Encrypt|Decrypt operations</b> — only Sign|Verify is supported.</para>
     /// </summary>
     Task<KeyOperationResult> CreateKeyAsync(string keyId, CryptoKeyOptions options);
 
@@ -88,8 +97,10 @@ public interface ISecureBiometric
 
     /// <summary>
     /// Encrypt input data using a hardware-backed key.
-    /// <para><b>Android:</b> <c>Cipher</c> with <c>BiometricPrompt.CryptoObject</c>
-    /// (cryptographically bound to biometric auth — the cipher cannot be used without authentication).</para>
+    /// <para><b>Android:</b> AES via <c>Cipher</c> with <c>BiometricPrompt.CryptoObject</c>
+    /// (cryptographically bound to user auth — the cipher cannot be used without authentication).
+    /// RSA encrypt uses the public key and shows no prompt.
+    /// <see cref="BaseAuthenticationRequest.AllowPasswordAuth"/> works on API 30+ only and fails on API 26–29.</para>
     /// <para><b>iOS/macOS:</b> AES-GCM with biometric-protected Keychain key, or RSA public key
     /// (no biometric needed for RSA encrypt, biometric required for RSA decrypt).</para>
     /// <para><b>Windows:</b> AES-GCM only. Biometric prompt is shown but is <b>not</b>
@@ -99,7 +110,8 @@ public interface ISecureBiometric
 
     /// <summary>
     /// Decrypt input data using a hardware-backed key.
-    /// <para><b>Android:</b> <c>Cipher</c> with <c>BiometricPrompt.CryptoObject</c>.</para>
+    /// <para><b>Android:</b> <c>Cipher</c> with <c>BiometricPrompt.CryptoObject</c>.
+    /// <see cref="BaseAuthenticationRequest.AllowPasswordAuth"/> works on API 30+ only and fails on API 26–29.</para>
     /// <para><b>iOS/macOS:</b> AES-GCM with biometric-protected Keychain key, or RSA private key (biometric required).</para>
     /// <para><b>Windows:</b> AES-GCM only. RSA decrypt is not supported on Windows.</para>
     /// </summary>

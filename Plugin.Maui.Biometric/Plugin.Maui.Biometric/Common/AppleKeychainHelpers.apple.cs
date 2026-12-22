@@ -60,14 +60,15 @@ internal static class AppleKeychainHelpers
     {
         try
         {
-            bool useSecureEnclave = options.Algorithm == KeyAlgorithm.Ec && IsSecureEnclaveAvailable();
+            // The Secure Enclave only supports EC P-256; P-384/P-521 stay in the Keychain.
+            bool useSecureEnclave = IsSecureEnclaveEligible(options) && IsSecureEnclaveAvailable();
 
-            // Secure Enclave requires PrivateKeyUsage flag; ordinary Keychain uses UserPresence.
-            var acFlags = useSecureEnclave
-                ? SecAccessControlCreateFlags.PrivateKeyUsage | SecAccessControlCreateFlags.BiometryCurrentSet
-                : SecAccessControlCreateFlags.UserPresence;
-
-            var sac = new SecAccessControl(SecAccessible.WhenPasscodeSetThisDeviceOnly, acFlags);
+            // Secure Enclave requires the PrivateKeyUsage flag; Keychain keys follow the same
+            // RequireUserAuthentication policy as AES keys.
+            var sac = useSecureEnclave
+                ? new SecAccessControl(SecAccessible.WhenPasscodeSetThisDeviceOnly,
+                    SecAccessControlCreateFlags.PrivateKeyUsage | SecAccessControlCreateFlags.BiometryCurrentSet)
+                : BuildAccessControl(options.RequireUserAuthentication);
 
             // Private key attributes: permanent storage, tagged by keyId, protected by SAC.
             var privateKeyAttrs = new SecKeyParameters
@@ -155,23 +156,7 @@ internal static class AppleKeychainHelpers
 
         try
         {
-            // Check AES (GenericPassword)
-            SecKeyChain.QueryAsRecord(new SecRecord(SecKind.GenericPassword)
-            {
-                Account = keyId,
-                Service = ServiceName
-            }, out SecStatusCode passwordStatus);
-
-            if (passwordStatus == SecStatusCode.Success)
-                return KeyOperationResult.Success(additionalInfo: $"Key '{keyId}' exists.");
-
-            // Check RSA/EC (Key) — stored with ApplicationTag
-            SecKeyChain.QueryAsConcreteType(new SecRecord(SecKind.Key)
-            {
-                ApplicationTag = NSData.FromString(keyId)
-            }, out SecStatusCode keyStatus);
-
-            return keyStatus == SecStatusCode.Success
+            return IsKeyPresent(keyId)
                 ? KeyOperationResult.Success(additionalInfo: $"Key '{keyId}' exists.")
                 : KeyOperationResult.Failure($"Key '{keyId}' does not exist.");
         }
@@ -179,6 +164,47 @@ internal static class AppleKeychainHelpers
         {
             return KeyOperationResult.Failure($"Key existence check error: {ex.GetFullMessage()}");
         }
+    }
+
+    /// <summary>
+    /// Returns <c>true</c> if an AES (GenericPassword) or RSA/EC (Key) item exists for
+    /// <paramref name="keyId"/>, without showing any authentication UI.
+    /// </summary>
+    internal static bool IsKeyPresent(string keyId)
+    {
+        // QueryAsRecord requests the item data, which would trigger Face ID / Touch ID for
+        // access-controlled items. A non-interactive context makes those return
+        // InteractionNotAllowed / AuthFailed instead, which still proves the item exists.
+        using var context = new LAContext { InteractionNotAllowed = true };
+
+        SecKeyChain.QueryAsRecord(new SecRecord(SecKind.GenericPassword)
+        {
+            Account = keyId,
+            Service = ServiceName,
+            AuthenticationContext = context
+        }, out SecStatusCode passwordStatus);
+
+        if (passwordStatus is SecStatusCode.Success
+                           or SecStatusCode.InteractionNotAllowed
+                           or SecStatusCode.AuthFailed)
+            return true;
+
+        // Only a confirmed not-found counts as absence; any other status is a real error.
+        if (passwordStatus != SecStatusCode.ItemNotFound)
+            throw new InvalidOperationException($"Keychain query for AES key failed: {passwordStatus}");
+
+        // RSA/EC (Key) — stored with ApplicationTag; returning a reference never prompts.
+        using var key = SecKeyChain.QueryAsConcreteType(new SecRecord(SecKind.Key)
+        {
+            ApplicationTag = NSData.FromString(keyId)
+        }, out SecStatusCode keyStatus) as IDisposable;
+
+        return keyStatus switch
+        {
+            SecStatusCode.Success => true,
+            SecStatusCode.ItemNotFound => false,
+            _ => throw new InvalidOperationException($"Keychain query for RSA/EC key failed: {keyStatus}")
+        };
     }
 
     // ─── Key Retrieval ────────────────────────────────────────────────────────
@@ -241,6 +267,8 @@ internal static class AppleKeychainHelpers
 
     /// <summary>
     /// Retrieve the public half of an RSA/EC key.  No biometric required.
+    /// Only the private key is persisted, so the public key is derived from its reference
+    /// (obtaining a reference does not require authentication; only using the private key does).
     /// </summary>
     internal static (SecKey? publicKey, string? error) RetrieveAsymmetricPublicKey(string keyId)
     {
@@ -249,14 +277,17 @@ internal static class AppleKeychainHelpers
             var record = new SecRecord(SecKind.Key)
             {
                 ApplicationTag = NSData.FromString(keyId),
-                KeyClass = SecKeyClass.Public
+                KeyClass = SecKeyClass.Private
             };
 
-            var key = SecKeyChain.QueryAsConcreteType(record, out SecStatusCode status) as SecKey;
-            if (status != SecStatusCode.Success || key is null)
+            using var privateKey = SecKeyChain.QueryAsConcreteType(record, out SecStatusCode status) as SecKey;
+            if (status != SecStatusCode.Success || privateKey is null)
                 return (null, $"Failed to retrieve public key: {status}");
 
-            return (key, null);
+            var publicKey = privateKey.GetPublicKey();
+            return publicKey is null
+                ? (null, "Failed to derive public key from private key.")
+                : (publicKey, null);
         }
         catch (Exception ex)
         {
@@ -265,6 +296,10 @@ internal static class AppleKeychainHelpers
     }
 
     // ─── Platform Checks ──────────────────────────────────────────────────────
+
+    /// <summary>The Secure Enclave only supports EC P-256 keys.</summary>
+    internal static bool IsSecureEnclaveEligible(CryptoKeyOptions options) =>
+        options.Algorithm == KeyAlgorithm.Ec && options.KeySize == 256;
 
     /// <summary>
     /// Returns <c>true</c> when the device has a Secure Enclave and biometrics enrolled

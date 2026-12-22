@@ -15,6 +15,8 @@ internal static class WindowsKeyVaultHelpers
 
     private const string AesKeyPrefix = "aes:";
 
+    private static readonly object VaultCreateLock = new();
+
     // ─── Key Creation ─────────────────────────────────────────────────────────
 
     /// <summary>
@@ -24,17 +26,22 @@ internal static class WindowsKeyVaultHelpers
     {
         try
         {
-            var keyBytes   = RandomNumberGenerator.GetBytes(options.KeySize / 8);
-            var encodedKey = Convert.ToBase64String(keyBytes);
+            // PasswordVault.Add silently overwrites an existing credential, which would destroy
+            // the old key and make previously encrypted data unrecoverable. The lock keeps two
+            // concurrent creations from both passing the existence check.
+            lock (VaultCreateLock)
+            {
+                if (TryFindInVault(AesKeyPrefix + keyId))
+                    return KeyOperationResult.Failure($"Key '{keyId}' already exists.");
 
-            var vault = new PasswordVault();
-            vault.Add(new PasswordCredential(VaultResource, AesKeyPrefix + keyId, encodedKey));
+                var keyBytes   = RandomNumberGenerator.GetBytes(options.KeySize / 8);
+                var encodedKey = Convert.ToBase64String(keyBytes);
+
+                var vault = new PasswordVault();
+                vault.Add(new PasswordCredential(VaultResource, AesKeyPrefix + keyId, encodedKey));
+            }
 
             return KeyOperationResult.Success("PasswordVault", $"AES-{options.KeySize} key stored in PasswordVault.");
-        }
-        catch (Exception ex) when (ex.HResult == unchecked((int)0x80070057)) // item already exists
-        {
-            return KeyOperationResult.Failure($"Key '{keyId}' already exists.");
         }
         catch (Exception ex)
         {
@@ -44,14 +51,22 @@ internal static class WindowsKeyVaultHelpers
 
     /// <summary>
     /// Create a Windows Hello key pair via <see cref="KeyCredentialManager"/>.
-    /// Both RSA and EC keys are stored as Windows Hello credentials (TPM-backed where available).
+    /// Windows Hello always creates an RSA-2048 key (TPM-backed where available), so other
+    /// algorithms and sizes are rejected rather than silently substituted.
     /// </summary>
     internal static async Task<KeyOperationResult> CreateAsymmetricKeyAsync(string keyId, CryptoKeyOptions options)
     {
+        if (options.Algorithm != KeyAlgorithm.Rsa || options.KeySize != 2048)
+            return KeyOperationResult.Failure(
+                $"Windows Hello only supports RSA-2048 keys; {options.Algorithm}-{options.KeySize} is not available on Windows.");
+
         try
         {
             var result = await KeyCredentialManager.RequestCreateAsync(
                 keyId, KeyCredentialCreationOption.FailIfExists);
+
+            if (result.Status == KeyCredentialStatus.Success && options.RequireHardwareBacking)
+                return await EnforceTpmBackingAsync(keyId, result.Credential);
 
             return result.Status switch
             {
@@ -70,6 +85,23 @@ internal static class WindowsKeyVaultHelpers
         {
             return KeyOperationResult.Failure($"Key creation error: {ex.GetFullMessage()}");
         }
+    }
+
+    /// <summary>
+    /// Only TPM-bound Windows Hello keys can be attested, so a successful attestation is the
+    /// proof of hardware backing. Anything else deletes the new key and fails.
+    /// </summary>
+    private static async Task<KeyOperationResult> EnforceTpmBackingAsync(string keyId, KeyCredential credential)
+    {
+        var attestation = await credential.GetAttestationAsync();
+        if (attestation.Status == KeyCredentialAttestationStatus.Success)
+            return KeyOperationResult.Success("Windows Hello (TPM)", "Key created in Windows Hello (TPM-attested).");
+
+        var (_, deleteError) = await TryDeleteWindowsHelloKeyAsync(keyId);
+        var cleanup = deleteError is null ? string.Empty : $" Failed to delete the rejected key: {deleteError}";
+
+        return KeyOperationResult.Failure(
+            $"Hardware-backed security is required but TPM attestation was not confirmed ({attestation.Status}).{cleanup}");
     }
 
     // ─── Key Deletion ──────────────────────────────────────────────────────────

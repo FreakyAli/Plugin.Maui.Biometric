@@ -22,6 +22,12 @@ internal static class LAContextCryptoHelpers
         if (request.InputData is null || request.InputData.Length == 0)
             return SecureAuthenticationResponse.Failure("Input data cannot be null or empty.");
 
+        // Biometric-protected items (BiometryCurrentSet) cannot be unlocked by a passcode-only
+        // evaluation, and the key's access control is not known here. Matches Android.
+        if (request.AllowPasswordAuth)
+            return SecureAuthenticationResponse.Failure(
+                "AllowPasswordAuth is not supported for encrypt/decrypt: keys can only be unlocked with biometrics.");
+
         return null;
     }
 
@@ -60,22 +66,45 @@ internal static class LAContextCryptoHelpers
             ? LAPolicy.DeviceOwnerAuthentication
             : LAPolicy.DeviceOwnerAuthenticationWithBiometrics;
 
-        if (!context.CanEvaluatePolicy(policy, out NSError canEvaluateError))
+        var error = GetAvailabilityError(context, policy)
+                    ?? await EvaluatePolicyAsync(context, policy, localizedReason, token);
+
+        if (error is not null)
         {
             context.Dispose();
-            return (null, canEvaluateError is null
+            return (null, error);
+        }
+
+        return (context, null);
+    }
+
+    /// <summary>
+    /// Returns an error message if the policy cannot be evaluated on this device, otherwise <c>null</c>.
+    /// </summary>
+    private static string? GetAvailabilityError(LAContext context, LAPolicy policy)
+    {
+        if (!context.CanEvaluatePolicy(policy, out NSError canEvaluateError))
+        {
+            return canEvaluateError is null
                 ? "Biometric authentication is not available on this device."
-                : $"Biometric authentication is not available on this device. {LAContextHelpers.FormatError(canEvaluateError)}");
+                : $"Biometric authentication is not available on this device. {LAContextHelpers.FormatError(canEvaluateError)}";
         }
 
         // Without NSFaceIDUsageDescription the system auth UI (CoreAuthUI) is torn down and
         // EvaluatePolicy fails with the opaque "UI service connection invalidated" (-1000).
         if (context.BiometryType == LABiometryType.FaceId && !LAContextHelpers.HasFaceIdUsageDescription())
-        {
-            context.Dispose();
-            return (null, $"Face ID requires the '{LAContextHelpers.FaceIdUsageDescriptionKey}' key in your app's Info.plist.");
-        }
+            return $"Face ID requires the '{LAContextHelpers.FaceIdUsageDescriptionKey}' key in your app's Info.plist.";
 
+        return null;
+    }
+
+    /// <summary>
+    /// Presents the system auth sheet. Returns an error message on failure, otherwise <c>null</c>.
+    /// Does not dispose <paramref name="context"/>.
+    /// </summary>
+    private static async Task<string?> EvaluatePolicyAsync(
+        LAContext context, LAPolicy policy, string localizedReason, CancellationToken token)
+    {
         try
         {
             using (token.Register(() => context.Invalidate()))
@@ -83,28 +112,24 @@ internal static class LAContextCryptoHelpers
                 // The auth sheet is UI: start it from the main thread so it attaches to the active scene.
                 var (success, nsError) = await MainThread.InvokeOnMainThreadAsync(
                     () => context.EvaluatePolicyAsync(policy, localizedReason));
-                if (!success)
-                {
-                    context.Dispose();
-                    // Check cancellation first — a cancelled token produces a generic LAError
-                    if (token.IsCancellationRequested)
-                        return (null, "Authentication was cancelled.");
-                    return (null, nsError is null ? "Authentication failed." : LAContextHelpers.FormatError(nsError));
-                }
+                if (success)
+                    return null;
+
+                // Check cancellation first — a cancelled token produces a generic LAError
+                if (token.IsCancellationRequested)
+                    return "Authentication was cancelled.";
+
+                return nsError is null ? "Authentication failed." : LAContextHelpers.FormatError(nsError);
             }
         }
         catch (OperationCanceledException)
         {
-            context.Dispose();
-            return (null, "Authentication was cancelled.");
+            return "Authentication was cancelled.";
         }
         catch (Exception ex)
         {
-            context.Dispose();
-            return (null, $"Authentication error: {ex.GetFullMessage()}");
+            return $"Authentication error: {ex.GetFullMessage()}";
         }
-
-        return (context, null);
     }
 
     // ─── AES-GCM (symmetric) ─────────────────────────────────────────────────

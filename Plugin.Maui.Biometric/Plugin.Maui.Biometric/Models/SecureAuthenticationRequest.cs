@@ -12,9 +12,6 @@ public sealed class SecureAuthenticationRequest : BaseAuthenticationRequest
 
 #if ANDROID
     internal string Transformation =>
-    AndroidKeyStoreHelpers.MapTransformation(
-        AndroidKeyStoreHelpers.MapKeyAlgorithm(Algorithm),
-        AndroidKeyStoreHelpers.MapBlockMode(BlockMode),
-        AndroidKeyStoreHelpers.MapPadding(Padding));
+        AndroidKeyStoreHelpers.MapTransformation(Algorithm, BlockMode, Padding);
 #endif
 }

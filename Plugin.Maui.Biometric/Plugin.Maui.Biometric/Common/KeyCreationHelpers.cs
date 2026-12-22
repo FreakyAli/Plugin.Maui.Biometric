@@ -18,7 +18,8 @@ internal class KeyCreationHelpers
         if (IsOperationInvalid(options))
             return KeyOperationResult.Failure("At least one operation must be specified.");
         if (IsBlockModePaddingInvalid(options))
-            return KeyOperationResult.Failure("GCM mode cannot be used with padding. Set Padding to None.");
+            return KeyOperationResult.Failure(
+                $"{options.BlockMode.ToString().ToUpperInvariant()} mode cannot be used with padding. Set Padding to None.");
         if (IsEcEncryptDecryptInvalid(options))
             return KeyOperationResult.Failure("EC keys cannot be used for encrypt/decrypt operations. Use RSA or AES instead.");
         if (IsAesSignVerifyInvalid(options))
@@ -36,6 +37,8 @@ internal class KeyCreationHelpers
             return KeyOperationResult.Failure("RSA keys cannot be used with a BlockMode. Set BlockMode to None.");
         if (IsRsaIncompatiblePaddingInvalid(options))
             return KeyOperationResult.Failure("RSA does not support PKCS7 padding.");
+        if (IsRsaEncryptPaddingInvalid(options))
+            return KeyOperationResult.Failure("RSA encrypt/decrypt requires OAEP or PKCS1 padding.");
         if (IsKeySizeInvalid(options))
         {
             var sizeError = options.Algorithm switch
@@ -59,8 +62,9 @@ internal class KeyCreationHelpers
     private static bool IsOperationInvalid(CryptoKeyOptions options) =>
         options.Operation == 0;
 
+    // GCM and CTR are stream modes: they take no padding.
     private static bool IsBlockModePaddingInvalid(CryptoKeyOptions options) =>
-        options.BlockMode == BlockMode.Gcm && options.Padding != Padding.None;
+        options.BlockMode is BlockMode.Gcm or BlockMode.Ctr && options.Padding != Padding.None;
 
     private static bool IsEcEncryptDecryptInvalid(CryptoKeyOptions options) =>
         options.Algorithm == KeyAlgorithm.Ec &&
@@ -88,6 +92,12 @@ internal class KeyCreationHelpers
     private static bool IsRsaIncompatiblePaddingInvalid(CryptoKeyOptions options) =>
         options.Algorithm == KeyAlgorithm.Rsa &&
         options.Padding == Padding.Pkcs7;
+
+    // Unpadded ("textbook") RSA is not randomized; Android Keystore refuses to create such keys.
+    private static bool IsRsaEncryptPaddingInvalid(CryptoKeyOptions options) =>
+        options.Algorithm == KeyAlgorithm.Rsa &&
+        (options.Operation.HasFlag(CryptoOperation.Encrypt) || options.Operation.HasFlag(CryptoOperation.Decrypt)) &&
+        options.Padding is not (Padding.Oaep or Padding.Pkcs1);
 
     private static bool IsKeySizeInvalid(CryptoKeyOptions options)
     {

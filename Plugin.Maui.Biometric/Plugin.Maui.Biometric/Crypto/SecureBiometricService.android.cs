@@ -72,20 +72,39 @@ internal partial class SecureBiometricService
         var keyAlgorithm = AndroidKeyStoreHelpers.MapKeyAlgorithm(options.Algorithm);
         var purpose = AndroidKeyStoreHelpers.MapPurpose(options.Operation);
 
-        // Try StrongBox first, then fall back
+        // Try StrongBox first; if that fails, try without StrongBox (TEE/Software)
         var result = AndroidKeyStoreHelpers.TryCreateKeyWithSecurityLevel(keyId, keyAlgorithm, purpose, options, preferStrongBox: true);
-        if (result.WasSuccessful)
-        {
-            if (options.RequireHardwareBacking && result.SecurityLevelName == "Software")
-                return KeyOperationResult.Failure("Hardware-backed security is required but only software storage is available.");
+        if (!result.WasSuccessful)
+            result = AndroidKeyStoreHelpers.TryCreateKeyWithSecurityLevel(keyId, keyAlgorithm, purpose, options, preferStrongBox: false);
+
+        return EnforceHardwareBacking(keyId, options, result);
+    }
+
+    /// <summary>
+    /// When hardware backing is required but the created key is not provably hardware-backed,
+    /// deletes the key and returns a failure. Leaving it would make a retry fail with
+    /// "already exists" and let Encrypt/Decrypt silently use the rejected key.
+    /// </summary>
+    private static KeyOperationResult EnforceHardwareBacking(string keyId, CryptoKeyOptions options, KeyOperationResult result)
+    {
+        if (!result.WasSuccessful || !options.RequireHardwareBacking ||
+            AndroidKeyStoreHelpers.IsHardwareBacked(result.SecurityLevelName))
             return result;
+
+        string? cleanupError = null;
+        try
+        {
+            using var keyStore = KeyStore.GetInstance(AndroidKeyStoreHelpers.KeyStoreName);
+            keyStore?.Load(null);
+            keyStore?.DeleteEntry(keyId);
+        }
+        catch (Exception ex)
+        {
+            cleanupError = $" Failed to delete the rejected key: {ex.GetFullMessage()}";
         }
 
-        // If StrongBox failed, try without StrongBox (TEE/Software)
-        result = AndroidKeyStoreHelpers.TryCreateKeyWithSecurityLevel(keyId, keyAlgorithm, purpose, options, preferStrongBox: false);
-        if (result.WasSuccessful && options.RequireHardwareBacking && result.SecurityLevelName == "Software")
-            return KeyOperationResult.Failure("Hardware-backed security is required but only software storage is available.");
-        return result;
+        return KeyOperationResult.Failure(
+            $"Hardware-backed security is required but the key's security level is '{result.SecurityLevelName}'.{cleanupError}");
     }
 
     /// <summary>
@@ -96,20 +115,12 @@ internal partial class SecureBiometricService
         var keyAlgorithm = AndroidKeyStoreHelpers.MapKeyAlgorithm(options.Algorithm);
         var purpose = AndroidKeyStoreHelpers.MapPurpose(options.Operation);
 
-        // Try StrongBox first, then fall back
+        // Try StrongBox first; if that fails, try without StrongBox (TEE/Software)
         var result = AndroidKeyStoreHelpers.TryCreateKeyPairWithSecurityLevel(keyId, keyAlgorithm, purpose, options, preferStrongBox: true);
-        if (result.WasSuccessful)
-        {
-            if (options.RequireHardwareBacking && result.SecurityLevelName == "Software")
-                return KeyOperationResult.Failure("Hardware-backed security is required but only software storage is available.");
-            return result;
-        }
+        if (!result.WasSuccessful)
+            result = AndroidKeyStoreHelpers.TryCreateKeyPairWithSecurityLevel(keyId, keyAlgorithm, purpose, options, preferStrongBox: false);
 
-        // If StrongBox failed, try without StrongBox (TEE/Software)
-        result = AndroidKeyStoreHelpers.TryCreateKeyPairWithSecurityLevel(keyId, keyAlgorithm, purpose, options, preferStrongBox: false);
-        if (result.WasSuccessful && options.RequireHardwareBacking && result.SecurityLevelName == "Software")
-            return KeyOperationResult.Failure("Hardware-backed security is required but only software storage is available.");
-        return result;
+        return EnforceHardwareBacking(keyId, options, result);
     }
 
     public partial Task<KeyOperationResult> DeleteKeyAsync(string keyId)
