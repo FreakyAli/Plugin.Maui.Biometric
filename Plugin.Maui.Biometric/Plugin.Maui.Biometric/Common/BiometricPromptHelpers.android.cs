@@ -170,6 +170,40 @@ internal static class BiometricPromptHelpers
     SecureAuthenticationRequest request, CipherMode mode,
     CancellationToken token)
     {
+        var validationResult = ValidateCryptoRequest(request, mode);
+        if (validationResult != null)
+            return validationResult;
+
+        try
+        {
+            if (request.Algorithm == KeyAlgorithm.Rsa && mode == CipherMode.EncryptMode)
+                return EncryptWithPublicKey(request);
+
+            using var key = GetKeyFromStore(request.KeyId);
+            using var cipher = InitCipher(request, mode, key);
+            return await AuthenticateWithCipherAsync(request, cipher, token);
+        }
+        catch (UnrecoverableKeyException)
+        {
+            return SecureAuthenticationResponse.Failure("Key requires authentication but is not accessible");
+        }
+        catch (InvalidAlgorithmParameterException ex)
+        {
+            return SecureAuthenticationResponse.Failure($"Invalid algorithm parameters: {ex.Message}");
+        }
+        catch (InvalidKeyException ex)
+        {
+            return SecureAuthenticationResponse.Failure(
+                $"Key '{request.KeyId}' is invalid for transformation '{request.Transformation}': {ex.Message}");
+        }
+        catch (Exception ex)
+        {
+            return SecureAuthenticationResponse.Failure($"{mode} failed: {ex.Message}");
+        }
+    }
+
+    private static SecureAuthenticationResponse? ValidateCryptoRequest(SecureAuthenticationRequest request, CipherMode mode)
+    {
         var validationResult = ValidateRequest(request);
         if (validationResult != null)
             return validationResult;
@@ -189,72 +223,52 @@ internal static class BiometricPromptHelpers
         if (!isRsa && mode == CipherMode.DecryptMode && (request.IV is null || request.IV.Length == 0))
             return SecureAuthenticationResponse.Failure("IV is required for decryption.");
 
-        try
+        return null;
+    }
+
+    private static async Task<SecureAuthenticationResponse> AuthenticateWithCipherAsync(
+        SecureAuthenticationRequest request, Cipher cipher, CancellationToken token)
+    {
+        var (activity, executor) = GetActivityAndExecutor();
+        // Crypto-based auth requires Class 3 biometrics; AndroidX rejects a CryptoObject with BIOMETRIC_WEAK.
+        var promptInfo = BuildPromptInfo(request, requireStrongBiometric: true);
+        var authCallback = new SecureAuthCallback
         {
-            if (isRsa && mode == CipherMode.EncryptMode)
-                return EncryptWithPublicKey(request);
+            Request = request,
+            Response = new TaskCompletionSource<SecureAuthenticationResponse>()
+        };
 
-            using var key = GetKeyFromStore(request.KeyId);
-            using var cipher = InitCipher(request, mode, key);
+        using var biometricPrompt = new BiometricPrompt(activity, executor, authCallback);
+        using var cryptoObject = new BiometricPrompt.CryptoObject(cipher);
 
-            var (activity, executor) = GetActivityAndExecutor();
-            // Crypto-based auth requires Class 3 biometrics; AndroidX rejects a CryptoObject with BIOMETRIC_WEAK.
-            var promptInfo = BuildPromptInfo(request, requireStrongBiometric: true);
-            var authCallback = new SecureAuthCallback
+        // The gate orders cancellation against prompt start: if cancellation wins (including
+        // a token already cancelled, whose callback runs synchronously inside Register), the
+        // prompt never starts; if the prompt started first, the callback dismisses it.
+        var gate = new object();
+        var cancelled = false;
+        var started = false;
+
+        using (token.Register(() =>
+        {
+            lock (gate)
             {
-                Request = request,
-                Response = new TaskCompletionSource<SecureAuthenticationResponse>()
-            };
-
-            using var biometricPrompt = new BiometricPrompt(activity, executor, authCallback);
-            using var cryptoObject = new BiometricPrompt.CryptoObject(cipher);
-
-            // The gate orders cancellation against prompt start: if cancellation wins (including
-            // a token already cancelled, whose callback runs synchronously inside Register), the
-            // prompt never starts; if the prompt started first, the callback dismisses it.
-            var gate = new object();
-            var cancelled = false;
-            var started = false;
-
-            using (token.Register(() =>
-            {
-                lock (gate)
-                {
-                    cancelled = true;
-                    if (started)
-                        biometricPrompt.CancelAuthentication();
-                }
-                authCallback.Response.TrySetResult(
-                    SecureAuthenticationResponse.Failure("Operation was cancelled."));
-            }))
-            {
-                lock (gate)
-                {
-                    if (!cancelled)
-                    {
-                        biometricPrompt.Authenticate(promptInfo, cryptoObject);
-                        started = true;
-                    }
-                }
-                return await authCallback.Response.Task;
+                cancelled = true;
+                if (started)
+                    biometricPrompt.CancelAuthentication();
             }
-        }
-        catch (UnrecoverableKeyException)
+            authCallback.Response.TrySetResult(
+                SecureAuthenticationResponse.Failure("Operation was cancelled."));
+        }))
         {
-            return SecureAuthenticationResponse.Failure("Key requires authentication but is not accessible");
-        }
-        catch (InvalidAlgorithmParameterException ex)
-        {
-            return SecureAuthenticationResponse.Failure($"Invalid algorithm parameters: {ex.Message}");
-        }
-        catch (InvalidKeyException ex)
-        {
-            return SecureAuthenticationResponse.Failure(
-                $"Key '{request.KeyId}' is invalid for transformation '{request.Transformation}': {ex.Message}");
-        }
-        catch (Exception ex)
-        {
-            return SecureAuthenticationResponse.Failure($"{mode} failed: {ex.Message}");
+            lock (gate)
+            {
+                if (!cancelled)
+                {
+                    biometricPrompt.Authenticate(promptInfo, cryptoObject);
+                    started = true;
+                }
+            }
+            return await authCallback.Response.Task;
         }
     }
 }

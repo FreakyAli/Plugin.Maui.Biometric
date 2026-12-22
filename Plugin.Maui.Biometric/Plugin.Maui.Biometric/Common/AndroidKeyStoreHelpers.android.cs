@@ -180,7 +180,7 @@ internal class AndroidKeyStoreHelpers
         if (OperatingSystem.IsAndroidVersionAtLeast(30))
         {
             builder.SetUserAuthenticationParameters(0,
-                KeyPropertiesAuthType.BiometricStrong | KeyPropertiesAuthType.DeviceCredential);
+                (int)(KeyPropertiesAuthType.BiometricStrong | KeyPropertiesAuthType.DeviceCredential));
         }
         else
         {
