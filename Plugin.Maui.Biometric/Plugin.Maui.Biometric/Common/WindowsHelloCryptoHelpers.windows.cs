@@ -80,10 +80,10 @@ internal static class WindowsHelloCryptoHelpers
         var validation = ValidateRequest(request);
         if (validation is not null) return validation;
 
-        token.ThrowIfCancellationRequested();
-
         try
         {
+            token.ThrowIfCancellationRequested();
+
             var (verified, authError) = await AuthenticateAsync(request.Title);
             if (!verified)
                 return SecureAuthenticationResponse.Failure(authError!);
@@ -144,10 +144,10 @@ internal static class WindowsHelloCryptoHelpers
         if (inputData is null || inputData.Length == 0)
             return SecureAuthenticationResponse.Failure("Input data cannot be null or empty.");
 
-        token.ThrowIfCancellationRequested();
-
         try
         {
+            token.ThrowIfCancellationRequested();
+
             var (credential, keyError) = await WindowsKeyVaultHelpers.OpenWindowsHelloKeyAsync(keyId);
             if (credential is null)
                 return SecureAuthenticationResponse.Failure(keyError!);
@@ -194,10 +194,10 @@ internal static class WindowsHelloCryptoHelpers
         if (signature is null || signature.Length == 0)
             return SecureAuthenticationResponse.Failure("Signature cannot be null or empty.");
 
-        token.ThrowIfCancellationRequested();
-
         try
         {
+            token.ThrowIfCancellationRequested();
+
             var (credential, keyError) = await WindowsKeyVaultHelpers.OpenWindowsHelloKeyAsync(keyId);
             if (credential is null)
                 return SecureAuthenticationResponse.Failure(keyError!);
@@ -214,6 +214,10 @@ internal static class WindowsHelloCryptoHelpers
             return valid
                 ? SecureAuthenticationResponse.Success(Array.Empty<byte>())
                 : SecureAuthenticationResponse.Failure("Signature verification failed.");
+        }
+        catch (OperationCanceledException)
+        {
+            return SecureAuthenticationResponse.Failure("Operation was cancelled.");
         }
         catch (Exception ex)
         {

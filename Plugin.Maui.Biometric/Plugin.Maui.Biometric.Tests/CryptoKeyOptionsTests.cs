@@ -13,6 +13,7 @@ public class CryptoKeyOptionsTests
         Assert.Equal(CryptoOperation.Encrypt | CryptoOperation.Decrypt, options.Operation);
         Assert.Equal(256, options.KeySize);
         Assert.True(options.RequireUserAuthentication);
+        Assert.False(options.AllowDeviceCredentialUnlock); // biometric-only unless opted in
         Assert.Equal(BlockMode.Gcm, options.BlockMode);
         Assert.Equal(Padding.None, options.Padding);
         Assert.Equal(Digest.Sha256, options.Digest);

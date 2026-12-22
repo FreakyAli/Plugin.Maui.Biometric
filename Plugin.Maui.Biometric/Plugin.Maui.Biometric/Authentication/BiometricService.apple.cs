@@ -26,7 +26,7 @@ internal partial class BiometricService
             ? LAPolicy.DeviceOwnerAuthentication
             : LAPolicy.DeviceOwnerAuthenticationWithBiometrics;
 
-        if (!context.CanEvaluatePolicy(policy, out NSError canEvaluateError))
+        if (!context.CanEvaluatePolicy(policy, out NSError? canEvaluateError))
         {
             response.Status = BiometricResponseStatus.Failure;
             response.ErrorMsg = canEvaluateError is null

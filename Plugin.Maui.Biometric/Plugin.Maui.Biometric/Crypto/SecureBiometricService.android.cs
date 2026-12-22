@@ -5,7 +5,26 @@ namespace Plugin.Maui.Biometric;
 
 internal partial class SecureBiometricService
 {
+    /// <summary>
+    /// Serializes key creation and deletion in this process. Without it, two creates for the same
+    /// alias can both pass the existence check (the KeyStore then silently replaces the first key),
+    /// and a rejected-key cleanup can delete a key that another call created in the meantime.
+    /// </summary>
+    private static readonly object KeyMutationLock = new();
+
     public partial Task<KeyOperationResult> CreateKeyAsync(string keyId, CryptoKeyOptions options)
+    {
+        lock (KeyMutationLock)
+            return CreateKeyLocked(keyId, options);
+    }
+
+    public partial Task<KeyOperationResult> DeleteKeyAsync(string keyId)
+    {
+        lock (KeyMutationLock)
+            return DeleteKeyLocked(keyId);
+    }
+
+    private static Task<KeyOperationResult> CreateKeyLocked(string keyId, CryptoKeyOptions options)
     {
         var validationResult = KeyCreationHelpers.PerformKeyCreationValidation(keyId, options);
         if (!validationResult.WasSuccessful)
@@ -123,7 +142,7 @@ internal partial class SecureBiometricService
         return EnforceHardwareBacking(keyId, options, result);
     }
 
-    public partial Task<KeyOperationResult> DeleteKeyAsync(string keyId)
+    private static Task<KeyOperationResult> DeleteKeyLocked(string keyId)
     {
         if (string.IsNullOrWhiteSpace(keyId))
         {

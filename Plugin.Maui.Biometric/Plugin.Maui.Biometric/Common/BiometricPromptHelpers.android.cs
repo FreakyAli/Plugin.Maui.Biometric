@@ -151,11 +151,10 @@ internal static class BiometricPromptHelpers
 
         if (request.AllowPasswordAuth)
         {
-            // BiometricStrong | DeviceCredential is unsupported on API 28-29 (AndroidX throws on Build()).
-            // BiometricWeak | DeviceCredential works on every API level, so use it there.
-            var isApi28Or29 = OperatingSystem.IsAndroidVersionAtLeast(28) && !OperatingSystem.IsAndroidVersionAtLeast(30);
-            var credentialStrength = isApi28Or29 ? BiometricManager.Authenticators.BiometricWeak : strength;
-            builder.SetAllowedAuthenticators(credentialStrength | BiometricManager.Authenticators.DeviceCredential);
+            // Never downgrade the requested strength. Callers reject the one unsupported
+            // combination (BiometricStrong | DeviceCredential on API 28-29) before getting here;
+            // see IsStrongWithCredentialUnsupported.
+            builder.SetAllowedAuthenticators(strength | BiometricManager.Authenticators.DeviceCredential);
         }
         else
         {
@@ -166,6 +165,19 @@ internal static class BiometricPromptHelpers
         return builder.Build();
     }
 
+    /// <summary>
+    /// AndroidX rejects <c>BIOMETRIC_STRONG | DEVICE_CREDENTIAL</c> on API 28-29 (it is supported
+    /// below 28 and from 30). Requests that need Class 3 plus the device credential fail there.
+    /// </summary>
+    internal static bool IsStrongWithCredentialUnsupported(BaseAuthenticationRequest request) =>
+        request.AllowPasswordAuth &&
+        request.AuthStrength == AuthenticatorStrength.Strong &&
+        OperatingSystem.IsAndroidVersionAtLeast(28) && !OperatingSystem.IsAndroidVersionAtLeast(30);
+
+    internal const string StrongWithCredentialUnsupportedMsg =
+        "AuthStrength.Strong with AllowPasswordAuth is not supported on Android 9-10 (API 28-29). " +
+        "Use AuthStrength.Weak to allow the device credential there, or disable AllowPasswordAuth.";
+
     internal static async Task<SecureAuthenticationResponse> ProcessCryptoAsync(
     SecureAuthenticationRequest request, CipherMode mode,
     CancellationToken token)
@@ -174,12 +186,24 @@ internal static class BiometricPromptHelpers
         if (validationResult != null)
             return validationResult;
 
+        // RSA encrypt below returns without a prompt, so it would otherwise ignore cancellation.
+        if (token.IsCancellationRequested)
+            return SecureAuthenticationResponse.Failure("Operation was cancelled.");
+
         try
         {
             if (request.Algorithm == KeyAlgorithm.Rsa && mode == CipherMode.EncryptMode)
                 return EncryptWithPublicKey(request);
 
             using var key = GetKeyFromStore(request.KeyId);
+
+            // Keys are biometric-only unless created with AllowDeviceCredentialUnlock. Offering the
+            // PIN for such a key would only fail after the user entered it.
+            if (request.AllowPasswordAuth && AndroidKeyStoreHelpers.KeyAllowsDeviceCredential(key) == false)
+                return SecureAuthenticationResponse.Failure(
+                    $"AllowPasswordAuth requires key '{request.KeyId}' to be created with " +
+                    $"{nameof(CryptoKeyOptions)}.{nameof(CryptoKeyOptions.AllowDeviceCredentialUnlock)} = true.");
+
             using var cipher = InitCipher(request, mode, key);
             return await AuthenticateWithCipherAsync(request, cipher, token);
         }
@@ -209,7 +233,8 @@ internal static class BiometricPromptHelpers
             return validationResult;
 
         // A CryptoObject cannot be combined with DeviceCredential before API 30, and keys created
-        // there are biometric-only. On API 30+ the prompt offers BiometricStrong | DeviceCredential.
+        // there are biometric-only. On API 30+ the prompt offers BiometricStrong | DeviceCredential,
+        // which the key accepts only if it was created with AllowDeviceCredentialUnlock.
         if (request.AllowPasswordAuth && !OperatingSystem.IsAndroidVersionAtLeast(30))
             return SecureAuthenticationResponse.Failure(
                 "AllowPasswordAuth for encrypt/decrypt requires Android 11 (API 30) or later; " +

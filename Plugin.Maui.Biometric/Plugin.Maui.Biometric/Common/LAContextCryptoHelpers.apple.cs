@@ -83,7 +83,7 @@ internal static class LAContextCryptoHelpers
     /// </summary>
     private static string? GetAvailabilityError(LAContext context, LAPolicy policy)
     {
-        if (!context.CanEvaluatePolicy(policy, out NSError canEvaluateError))
+        if (!context.CanEvaluatePolicy(policy, out NSError? canEvaluateError))
         {
             return canEvaluateError is null
                 ? "Biometric authentication is not available on this device."
@@ -178,6 +178,10 @@ internal static class LAContextCryptoHelpers
     {
         var validation = ValidateRequest(request);
         if (validation is not null) return validation;
+
+        // Matches Android: never fall back to a padding the caller did not ask for.
+        if (request.Padding is not (Padding.Oaep or Padding.Pkcs1))
+            return SecureAuthenticationResponse.Failure("RSA encryption requires OAEP or PKCS1 padding.");
 
         var algorithm = AppleKeychainHelpers.MapEncryptAlgorithm(request.Padding);
 

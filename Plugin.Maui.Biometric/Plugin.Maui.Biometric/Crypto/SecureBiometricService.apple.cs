@@ -2,7 +2,20 @@ namespace Plugin.Maui.Biometric;
 
 internal partial class SecureBiometricService
 {
+    /// <summary>
+    /// Serializes key creation and deletion in this process. Without it, two creates for the same
+    /// key ID can both pass the existence check, and the Keychain then holds two RSA/EC key pairs
+    /// (or an AES and an RSA/EC key) under one ID; lookups return either one.
+    /// </summary>
+    private static readonly object KeyMutationLock = new();
+
     public partial Task<KeyOperationResult> CreateKeyAsync(string keyId, CryptoKeyOptions options)
+    {
+        lock (KeyMutationLock)
+            return CreateKeyLocked(keyId, options);
+    }
+
+    private static Task<KeyOperationResult> CreateKeyLocked(string keyId, CryptoKeyOptions options)
     {
         var validationResult = KeyCreationHelpers.PerformKeyCreationValidation(keyId, options);
         if (!validationResult.WasSuccessful)
@@ -43,7 +56,10 @@ internal partial class SecureBiometricService
     }
 
     public partial Task<KeyOperationResult> DeleteKeyAsync(string keyId)
-        => Task.FromResult(AppleKeychainHelpers.DeleteKey(keyId));
+    {
+        lock (KeyMutationLock)
+            return Task.FromResult(AppleKeychainHelpers.DeleteKey(keyId));
+    }
 
     public partial Task<KeyOperationResult> KeyExistsAsync(string keyId)
         => Task.FromResult(AppleKeychainHelpers.KeyExists(keyId));

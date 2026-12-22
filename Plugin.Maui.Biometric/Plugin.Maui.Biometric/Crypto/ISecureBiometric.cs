@@ -14,10 +14,11 @@ namespace Plugin.Maui.Biometric;
 ///   <item>AES keys are created via <c>KeyGenerator</c>; RSA/EC keys via <c>KeyPairGenerator</c>.</item>
 ///   <item>Encrypt/Decrypt operations are cryptographically bound to user auth via <c>BiometricPrompt.CryptoObject</c>
 ///     — the cipher <b>cannot</b> be used without completing authentication.</item>
-///   <item><b>Device credential fallback differs by version:</b> on API 30+ keys accept a Class 3 biometric or the
-///     device credential, and <see cref="BaseAuthenticationRequest.AllowPasswordAuth"/> offers the PIN/pattern/password.
-///     On API 26–29 keys are biometric-only and encrypt/decrypt requests with <c>AllowPasswordAuth</c> fail.
-///     Keys created by earlier plugin versions on API 30+ are biometric-only; recreate them to allow the device credential.</item>
+///   <item><b>Keys are biometric-only by default</b> and are invalidated when a new biometric is enrolled.
+///     On API 30+, keys created with <see cref="CryptoKeyOptions.AllowDeviceCredentialUnlock"/> also accept the device
+///     credential, and <see cref="BaseAuthenticationRequest.AllowPasswordAuth"/> then offers the PIN/pattern/password;
+///     such keys are <b>not</b> invalidated by new enrollments. Encrypt/decrypt requests with <c>AllowPasswordAuth</c>
+///     fail on API 26–29 and for biometric-only keys.</item>
 ///   <item><b>StrongBox limitations:</b> Only supports AES 128/256, RSA 2048, and EC P-256.
 ///     Larger keys (RSA 3072/4096, EC P-384/P-521) fall back to TEE or software.
 ///     StrongBox is slower and supports fewer concurrent operations.
@@ -25,7 +26,7 @@ namespace Plugin.Maui.Biometric;
 ///   <item><b>Sign/Verify:</b> Not yet implemented — returns a failure response.</item>
 ///   <item><b>Per-operation auth:</b> On API 26–29, uses the deprecated
 ///     <c>SetUserAuthenticationValidityDurationSeconds(-1)</c>; on API 30+ uses
-///     <c>SetUserAuthenticationParameters(0, BIOMETRIC_STRONG | DEVICE_CREDENTIAL)</c>.</item>
+///     <c>SetUserAuthenticationParameters(0, BIOMETRIC_STRONG)</c>, plus <c>DEVICE_CREDENTIAL</c> when opted in.</item>
 /// </list>
 /// </para>
 /// <para>
@@ -100,7 +101,8 @@ public interface ISecureBiometric
     /// <para><b>Android:</b> AES via <c>Cipher</c> with <c>BiometricPrompt.CryptoObject</c>
     /// (cryptographically bound to user auth — the cipher cannot be used without authentication).
     /// RSA encrypt uses the public key and shows no prompt.
-    /// <see cref="BaseAuthenticationRequest.AllowPasswordAuth"/> works on API 30+ only and fails on API 26–29.</para>
+    /// <see cref="BaseAuthenticationRequest.AllowPasswordAuth"/> needs API 30+ and a key created with
+    /// <see cref="CryptoKeyOptions.AllowDeviceCredentialUnlock"/>; otherwise the request fails.</para>
     /// <para><b>iOS/macOS:</b> AES-GCM with biometric-protected Keychain key, or RSA public key
     /// (no biometric needed for RSA encrypt, biometric required for RSA decrypt).</para>
     /// <para><b>Windows:</b> AES-GCM only. Biometric prompt is shown but is <b>not</b>
@@ -111,7 +113,8 @@ public interface ISecureBiometric
     /// <summary>
     /// Decrypt input data using a hardware-backed key.
     /// <para><b>Android:</b> <c>Cipher</c> with <c>BiometricPrompt.CryptoObject</c>.
-    /// <see cref="BaseAuthenticationRequest.AllowPasswordAuth"/> works on API 30+ only and fails on API 26–29.</para>
+    /// <see cref="BaseAuthenticationRequest.AllowPasswordAuth"/> needs API 30+ and a key created with
+    /// <see cref="CryptoKeyOptions.AllowDeviceCredentialUnlock"/>; otherwise the request fails.</para>
     /// <para><b>iOS/macOS:</b> AES-GCM with biometric-protected Keychain key, or RSA private key (biometric required).</para>
     /// <para><b>Windows:</b> AES-GCM only. RSA decrypt is not supported on Windows.</para>
     /// </summary>

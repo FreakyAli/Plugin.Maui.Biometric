@@ -56,6 +56,16 @@ internal partial class BiometricService
 
     public partial async Task<AuthenticationResponse> AuthenticateAsync(AuthenticationRequest request, CancellationToken token)
     {
+        // Fail rather than silently lowering Strong (Class 3) to Weak (Class 2).
+        if (BiometricPromptHelpers.IsStrongWithCredentialUnsupported(request))
+        {
+            return new AuthenticationResponse
+            {
+                Status = BiometricResponseStatus.Failure,
+                ErrorMsg = BiometricPromptHelpers.StrongWithCredentialUnsupportedMsg
+            };
+        }
+
         try
         {
             if (Platform.CurrentActivity is not Activity activity)

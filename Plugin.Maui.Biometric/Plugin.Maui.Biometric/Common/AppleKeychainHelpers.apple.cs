@@ -344,7 +344,9 @@ internal static class AppleKeychainHelpers
         padding switch
         {
             Padding.Oaep => SecKeyAlgorithm.RsaEncryptionOaepSha256,
-            _ => SecKeyAlgorithm.RsaEncryptionPkcs1
+            Padding.Pkcs1 => SecKeyAlgorithm.RsaEncryptionPkcs1,
+            _ => throw new ArgumentOutOfRangeException(nameof(padding), padding,
+                "RSA encryption requires OAEP or PKCS1 padding.")
         };
 
     /// <summary>Maps algorithm + digest to the correct signing algorithm constant.</summary>

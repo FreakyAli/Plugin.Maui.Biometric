@@ -15,37 +15,51 @@ internal static class WindowsKeyVaultHelpers
 
     private const string AesKeyPrefix = "aes:";
 
-    private static readonly object VaultCreateLock = new();
+    /// <summary>
+    /// Serializes key creation and deletion in this process. It keeps two AES creates from both
+    /// passing the existence check (PasswordVault.Add silently overwrites), and keeps the TPM
+    /// rejected-key cleanup from deleting a key another call created in the meantime.
+    /// A SemaphoreSlim, not a lock, because Windows Hello creation is async.
+    /// </summary>
+    private static readonly SemaphoreSlim KeyMutationLock = new(1, 1);
 
     // ─── Key Creation ─────────────────────────────────────────────────────────
 
     /// <summary>
     /// Generate a random AES key and store it as a PasswordVault credential.
     /// </summary>
-    internal static KeyOperationResult CreateSymmetricKey(string keyId, CryptoKeyOptions options)
+    internal static async Task<KeyOperationResult> CreateSymmetricKeyAsync(string keyId, CryptoKeyOptions options)
     {
+        // PasswordVault.Add silently overwrites an existing credential, which would destroy
+        // the old key and make previously encrypted data unrecoverable.
+        // WaitAsync, not Wait: a Windows Hello create can hold the lock across an await that
+        // resumes on the UI thread, so blocking that thread here would deadlock.
+        await KeyMutationLock.WaitAsync();
         try
         {
-            // PasswordVault.Add silently overwrites an existing credential, which would destroy
-            // the old key and make previously encrypted data unrecoverable. The lock keeps two
-            // concurrent creations from both passing the existence check.
-            lock (VaultCreateLock)
-            {
-                if (TryFindInVault(AesKeyPrefix + keyId))
-                    return KeyOperationResult.Failure($"Key '{keyId}' already exists.");
+            // Only a confirmed "not found" lets creation proceed; any other vault error might
+            // hide an existing key that Add would overwrite.
+            var (exists, lookupError) = FindInVault(AesKeyPrefix + keyId);
+            if (lookupError is not null)
+                return KeyOperationResult.Failure($"Could not check whether key '{keyId}' exists: {lookupError}");
+            if (exists)
+                return KeyOperationResult.Failure($"Key '{keyId}' already exists.");
 
-                var keyBytes   = RandomNumberGenerator.GetBytes(options.KeySize / 8);
-                var encodedKey = Convert.ToBase64String(keyBytes);
+            var keyBytes   = RandomNumberGenerator.GetBytes(options.KeySize / 8);
+            var encodedKey = Convert.ToBase64String(keyBytes);
 
-                var vault = new PasswordVault();
-                vault.Add(new PasswordCredential(VaultResource, AesKeyPrefix + keyId, encodedKey));
-            }
+            var vault = new PasswordVault();
+            vault.Add(new PasswordCredential(VaultResource, AesKeyPrefix + keyId, encodedKey));
 
             return KeyOperationResult.Success("PasswordVault", $"AES-{options.KeySize} key stored in PasswordVault.");
         }
         catch (Exception ex)
         {
             return KeyOperationResult.Failure($"Key creation error: {ex.GetFullMessage()}");
+        }
+        finally
+        {
+            KeyMutationLock.Release();
         }
     }
 
@@ -60,6 +74,8 @@ internal static class WindowsKeyVaultHelpers
             return KeyOperationResult.Failure(
                 $"Windows Hello only supports RSA-2048 keys; {options.Algorithm}-{options.KeySize} is not available on Windows.");
 
+        // Held across the Windows Hello prompt and any TPM cleanup, so other creates/deletes wait.
+        await KeyMutationLock.WaitAsync();
         try
         {
             var result = await KeyCredentialManager.RequestCreateAsync(
@@ -85,23 +101,43 @@ internal static class WindowsKeyVaultHelpers
         {
             return KeyOperationResult.Failure($"Key creation error: {ex.GetFullMessage()}");
         }
+        finally
+        {
+            KeyMutationLock.Release();
+        }
     }
 
     /// <summary>
     /// Only TPM-bound Windows Hello keys can be attested, so a successful attestation is the
-    /// proof of hardware backing. Anything else deletes the new key and fails.
+    /// proof of hardware backing. Anything else (including an exception) deletes the new key and fails,
+    /// so a retry does not hit "already exists" and an unconfirmed key is never left behind.
+    /// <para><see cref="KeyCredentialAttestationStatus.TemporaryFailure"/> means the TPM's attestation
+    /// certificate is not provisioned yet or could not be fetched (common on new or offline machines).
+    /// It is reported as a retryable error, not as missing hardware.</para>
     /// </summary>
     private static async Task<KeyOperationResult> EnforceTpmBackingAsync(string keyId, KeyCredential credential)
     {
-        var attestation = await credential.GetAttestationAsync();
-        if (attestation.Status == KeyCredentialAttestationStatus.Success)
-            return KeyOperationResult.Success("Windows Hello (TPM)", "Key created in Windows Hello (TPM-attested).");
+        string failure;
+        try
+        {
+            var attestation = await credential.GetAttestationAsync();
+            if (attestation.Status == KeyCredentialAttestationStatus.Success)
+                return KeyOperationResult.Success("Windows Hello (TPM)", "Key created in Windows Hello (TPM-attested).");
+
+            failure = attestation.Status == KeyCredentialAttestationStatus.TemporaryFailure
+                ? "TPM attestation is temporarily unavailable (the attestation certificate may not be provisioned " +
+                  "yet, or the device is offline). The key was not kept; retry key creation later."
+                : $"Hardware-backed security is required but TPM attestation was not confirmed ({attestation.Status}).";
+        }
+        catch (Exception ex)
+        {
+            failure = $"Hardware-backed security is required but TPM attestation failed: {ex.GetFullMessage()}";
+        }
 
         var (_, deleteError) = await TryDeleteWindowsHelloKeyAsync(keyId);
         var cleanup = deleteError is null ? string.Empty : $" Failed to delete the rejected key: {deleteError}";
 
-        return KeyOperationResult.Failure(
-            $"Hardware-backed security is required but TPM attestation was not confirmed ({attestation.Status}).{cleanup}");
+        return KeyOperationResult.Failure(failure + cleanup);
     }
 
     // ─── Key Deletion ──────────────────────────────────────────────────────────
@@ -115,8 +151,19 @@ internal static class WindowsKeyVaultHelpers
         if (string.IsNullOrWhiteSpace(keyId))
             return KeyOperationResult.Failure("KeyId cannot be null or empty.");
 
-        var (deletedAes, aesError) = TryDeleteFromVault(AesKeyPrefix + keyId);
-        var (deletedWindowsHello, helloError) = await TryDeleteWindowsHelloKeyAsync(keyId);
+        bool deletedAes, deletedWindowsHello;
+        string? aesError, helloError;
+
+        await KeyMutationLock.WaitAsync();
+        try
+        {
+            (deletedAes, aesError) = TryDeleteFromVault(AesKeyPrefix + keyId);
+            (deletedWindowsHello, helloError) = await TryDeleteWindowsHelloKeyAsync(keyId);
+        }
+        finally
+        {
+            KeyMutationLock.Release();
+        }
 
         // Report genuine errors (not just "not found")
         if (aesError is not null || helloError is not null)
@@ -140,7 +187,10 @@ internal static class WindowsKeyVaultHelpers
         try
         {
             // Check AES (PasswordVault)
-            if (TryFindInVault(AesKeyPrefix + keyId))
+            var (aesExists, lookupError) = FindInVault(AesKeyPrefix + keyId);
+            if (lookupError is not null)
+                return KeyOperationResult.Failure($"Key existence check error: {lookupError}");
+            if (aesExists)
                 return KeyOperationResult.Success(additionalInfo: $"Key '{keyId}' exists.");
 
             // Check RSA/EC (Windows Hello)
@@ -235,20 +285,24 @@ internal static class WindowsKeyVaultHelpers
         }
     }
 
-    private static bool TryFindInVault(string credentialName)
+    /// <summary>
+    /// Looks up a vault credential. Only "element not found" counts as absent; any other
+    /// vault error is returned so callers do not mistake it for a missing key.
+    /// </summary>
+    private static (bool exists, string? error) FindInVault(string credentialName)
     {
         try
         {
             new PasswordVault().Retrieve(VaultResource, credentialName);
-            return true;
+            return (true, null);
         }
         catch (Exception ex) when (ex.HResult == unchecked((int)0x80070490)) // not found
         {
-            return false;
+            return (false, null);
         }
-        catch
+        catch (Exception ex)
         {
-            return false; // Other vault errors treated as not-found for existence check
+            return (false, $"Vault lookup error: {ex.GetFullMessage()}");
         }
     }
 }

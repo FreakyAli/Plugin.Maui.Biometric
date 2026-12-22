@@ -28,7 +28,7 @@ internal partial class SecureBiometricService
         try
         {
             return options.Algorithm == KeyAlgorithm.Aes
-                ? Task.FromResult(WindowsKeyVaultHelpers.CreateSymmetricKey(keyId, options))
+                ? WindowsKeyVaultHelpers.CreateSymmetricKeyAsync(keyId, options)
                 : WindowsKeyVaultHelpers.CreateAsymmetricKeyAsync(keyId, options);
         }
         catch (Exception ex)

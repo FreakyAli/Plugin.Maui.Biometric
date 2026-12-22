@@ -43,13 +43,25 @@ public sealed class CryptoKeyOptions
     /// <summary>
     /// Require biometric or device authentication for usage.
     /// When <c>true</c>, the key can only be used after the user authenticates.
-    /// <para><b>Android 11+ (API 30+):</b> the key accepts a Class 3 biometric or the device credential
-    /// (PIN/pattern/password); the device credential is only offered when the request sets
-    /// <see cref="BaseAuthenticationRequest.AllowPasswordAuth"/>.</para>
-    /// <para><b>Android 8–10 (API 26–29):</b> the key accepts Class 3 biometrics only.</para>
+    /// <para><b>Android:</b> the key accepts Class 3 biometrics only and is invalidated when a new
+    /// biometric is enrolled, unless <see cref="AllowDeviceCredentialUnlock"/> is set.</para>
     /// <para><b>iOS/macOS:</b> the key accepts biometrics only (<c>BiometryCurrentSet</c>).</para>
     /// </summary>
     public bool RequireUserAuthentication { get; set; } = true;
+
+    /// <summary>
+    /// Opt-in: let the device credential (PIN/pattern/password) unlock the key as well as a Class 3 biometric.
+    /// Default: <c>false</c> (biometric-only).
+    /// <para><b>Security trade-off:</b> Android only invalidates a key on new biometric enrollment when the
+    /// key is biometric-only. With this option, anyone who knows the device credential can enroll their own
+    /// biometric (or use the credential directly) and the key stays usable.</para>
+    /// <para><b>Android 11+ (API 30+):</b> the key accepts <c>BIOMETRIC_STRONG | DEVICE_CREDENTIAL</c>. Encrypt/decrypt
+    /// requests that set <see cref="BaseAuthenticationRequest.AllowPasswordAuth"/> require a key created with this option.</para>
+    /// <para><b>Android 8–10 (API 26–29):</b> ignored; keys are always biometric-only there.</para>
+    /// <para><b>iOS/macOS, Windows:</b> ignored.</para>
+    /// <para>Only applies when <see cref="RequireUserAuthentication"/> is <c>true</c>.</para>
+    /// </summary>
+    public bool AllowDeviceCredentialUnlock { get; set; }
 
     /// <summary>
     /// When <c>true</c>, key creation will fail if hardware-backed security (StrongBox, TEE,

@@ -59,7 +59,7 @@ internal partial class BiometricService
             {
                 Status = BiometricResponseStatus.Failure,
                 AuthenticationType = AuthenticationType.WindowsHello,
-                ErrorMsg = "Windows Hello authentication failed."
+                ErrorMsg = $"Windows Hello authentication failed: {ex.GetFullMessage()}"
             };
         }
     }

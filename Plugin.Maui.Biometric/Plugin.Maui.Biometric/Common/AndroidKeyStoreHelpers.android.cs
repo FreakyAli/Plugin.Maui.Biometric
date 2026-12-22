@@ -166,9 +166,11 @@ internal class AndroidKeyStoreHelpers
 
     /// <summary>
     /// Per-operation authentication.
-    /// <para>API 30+: Class 3 biometric <b>or</b> device credential (PIN/pattern/password). Which of
-    /// these the user is offered is decided per request by <c>AllowPasswordAuth</c>.</para>
-    /// <para>API 26–29: Class 3 biometric only, because a CryptoObject cannot be combined with
+    /// <para>Default: Class 3 biometric only. Android invalidates such keys when a new biometric is
+    /// enrolled, which is the equivalent of Apple's <c>BiometryCurrentSet</c>.</para>
+    /// <para>API 30+ with <see cref="CryptoKeyOptions.AllowDeviceCredentialUnlock"/>: Class 3 biometric
+    /// <b>or</b> device credential. Such keys are not invalidated by new enrollments.</para>
+    /// <para>API 26–29: always biometric-only, because a CryptoObject cannot be combined with
     /// DEVICE_CREDENTIAL before API 30; encrypt/decrypt rejects <c>AllowPasswordAuth</c> there.</para>
     /// </summary>
     private static void ApplyUserAuthentication(KeyGenParameterSpec.Builder builder, CryptoKeyOptions options)
@@ -179,8 +181,10 @@ internal class AndroidKeyStoreHelpers
 
         if (OperatingSystem.IsAndroidVersionAtLeast(30))
         {
-            builder.SetUserAuthenticationParameters(0,
-                (int)(KeyPropertiesAuthType.BiometricStrong | KeyPropertiesAuthType.DeviceCredential));
+            var authTypes = options.AllowDeviceCredentialUnlock
+                ? KeyPropertiesAuthType.BiometricStrong | KeyPropertiesAuthType.DeviceCredential
+                : KeyPropertiesAuthType.BiometricStrong;
+            builder.SetUserAuthenticationParameters(0, (int)authTypes);
         }
         else
         {
@@ -218,6 +222,22 @@ internal class AndroidKeyStoreHelpers
             else
                 return "Software";
         }
+    }
+
+    /// <summary>
+    /// Whether the key can be unlocked with the device credential (API 30+). Returns <c>null</c>
+    /// when this cannot be determined (older API level or unreadable key info).
+    /// </summary>
+    internal static bool? KeyAllowsDeviceCredential(IKey key)
+    {
+        if (!OperatingSystem.IsAndroidVersionAtLeast(30))
+            return null;
+
+        using var keyInfo = GetKeyInfo(key);
+        if (keyInfo is null)
+            return null;
+
+        return (keyInfo.UserAuthenticationType & (int)KeyPropertiesAuthType.DeviceCredential) != 0;
     }
 
     private static KeyInfo? GetKeyInfo(IKey? key)
