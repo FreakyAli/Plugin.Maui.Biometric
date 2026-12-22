@@ -130,12 +130,17 @@ internal static class AppleKeychainHelpers
                 (passwordStatus is SecStatusCode.Success or SecStatusCode.ItemNotFound) &&
                 (keyStatus is SecStatusCode.Success or SecStatusCode.ItemNotFound);
 
-            if (!bothAcceptable)
-                return KeyOperationResult.Failure(
-                    $"Failed to delete key (password={passwordStatus}, key={keyStatus}).");
-
             bool actuallyDeleted = passwordStatus == SecStatusCode.Success
                                 || keyStatus == SecStatusCode.Success;
+
+            // If the key was removed from one location, report success: the key is gone, and a
+            // failure would tell the caller it still exists.
+            if (!bothAcceptable)
+                return actuallyDeleted
+                    ? KeyOperationResult.Success(additionalInfo:
+                        $"Key '{keyId}' deleted, but the other Keychain location could not be checked (password={passwordStatus}, key={keyStatus}).")
+                    : KeyOperationResult.Failure(
+                        $"Failed to delete key (password={passwordStatus}, key={keyStatus}).");
 
             return actuallyDeleted
                 ? KeyOperationResult.Success(additionalInfo: $"Key '{keyId}' successfully deleted.")

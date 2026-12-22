@@ -45,6 +45,11 @@ internal static class WindowsKeyVaultHelpers
             if (exists)
                 return KeyOperationResult.Failure($"Key '{keyId}' already exists.");
 
+            // One key per ID across both stores, as on Android and Apple: DeleteKeyAsync removes
+            // both, so a shared ID would let deleting one key silently destroy the other.
+            if ((await KeyCredentialManager.OpenAsync(keyId)).Status == KeyCredentialStatus.Success)
+                return KeyOperationResult.Failure($"Key '{keyId}' already exists as a Windows Hello key.");
+
             var keyBytes   = RandomNumberGenerator.GetBytes(options.KeySize / 8);
             var encodedKey = Convert.ToBase64String(keyBytes);
 
@@ -78,6 +83,13 @@ internal static class WindowsKeyVaultHelpers
         await KeyMutationLock.WaitAsync();
         try
         {
+            // One key per ID across both stores (see CreateSymmetricKeyAsync).
+            var (aesExists, lookupError) = FindInVault(AesKeyPrefix + keyId);
+            if (lookupError is not null)
+                return KeyOperationResult.Failure($"Could not check whether key '{keyId}' exists: {lookupError}");
+            if (aesExists)
+                return KeyOperationResult.Failure($"Key '{keyId}' already exists as an AES key.");
+
             var result = await KeyCredentialManager.RequestCreateAsync(
                 keyId, KeyCredentialCreationOption.FailIfExists);
 
@@ -165,14 +177,20 @@ internal static class WindowsKeyVaultHelpers
             KeyMutationLock.Release();
         }
 
-        // Report genuine errors (not just "not found")
+        var deleted = deletedAes || deletedWindowsHello;
+
+        // Report genuine errors (not just "not found"). If the key was removed from one store,
+        // report success: the key is gone, and a failure would tell the caller it still exists.
         if (aesError is not null || helloError is not null)
         {
             var errors = string.Join("; ", new[] { aesError, helloError }.Where(e => e is not null));
-            return KeyOperationResult.Failure($"Delete encountered errors: {errors}");
+            return deleted
+                ? KeyOperationResult.Success(additionalInfo:
+                    $"Key '{keyId}' deleted, but the other key store could not be checked: {errors}")
+                : KeyOperationResult.Failure($"Delete encountered errors: {errors}");
         }
 
-        return (deletedAes || deletedWindowsHello)
+        return deleted
             ? KeyOperationResult.Success(additionalInfo: $"Key '{keyId}' successfully deleted.")
             : KeyOperationResult.Success(additionalInfo: $"Key '{keyId}' was already deleted or never existed.");
     }
