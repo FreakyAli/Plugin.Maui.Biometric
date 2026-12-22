@@ -78,16 +78,21 @@ public interface ISecureBiometric
     /// StrongBox is attempted first (API 28+), falls back to TEE/Software.
     /// StrongBox only supports AES 128/256, RSA 2048, and EC P-256 — larger keys use TEE.</para>
     /// <para><b>iOS/macOS:</b> AES via <c>RandomNumberGenerator</c> + Keychain.
-    /// EC P-256 keys go to the Secure Enclave; RSA and larger EC keys stay in the Keychain.</para>
+    /// EC P-256 keys go to the Secure Enclave; RSA and larger EC keys stay in the Keychain. If the Secure Enclave
+    /// rejects an EC P-256 key, it falls back to the Keychain unless <c>RequireHardwareBacking</c> is set.</para>
     /// <para><b>Windows:</b> AES via <c>RandomNumberGenerator</c> + <c>PasswordVault</c> (DPAPI, not TPM).
     /// RSA-2048 via <c>KeyCredentialManager</c> (TPM-backed where available); EC is not supported.
     /// <b>Windows rejects RSA keys with Encrypt|Decrypt operations</b> — only Sign|Verify is supported.</para>
+    /// <para>On every platform a key ID holds one key: creation fails if any key (of any type) already uses it.</para>
     /// </summary>
     Task<KeyOperationResult> CreateKeyAsync(string keyId, CryptoKeyOptions options);
 
     /// <summary>
     /// Delete a key from the keystore / Secure Enclave.
     /// Idempotent: returns success if the key was already deleted or never existed.
+    /// <para><b>iOS/macOS, Windows:</b> keys are looked up in two stores. If the key was removed but the other
+    /// store could not be checked, the result is still success, with the details in
+    /// <see cref="KeyOperationResult.AdditionalInfo"/>. Failure means nothing could be removed.</para>
     /// </summary>
     Task<KeyOperationResult> DeleteKeyAsync(string keyId);
 
@@ -134,8 +139,8 @@ public interface ISecureBiometric
     /// <param name="inputData">The raw data to sign.</param>
     /// <param name="algorithm">The key algorithm (EC or RSA). Must match the key created.
     /// Ignored on Windows (Windows Hello determines the algorithm).</param>
-    /// <param name="digest">The digest algorithm to use (e.g. SHA256, SHA512).
-    /// Ignored on Windows.</param>
+    /// <param name="digest">The digest algorithm to use: SHA1, SHA224, SHA256, SHA384 or SHA512.
+    /// <see cref="Digest.None"/> fails on iOS/macOS. Ignored on Windows.</param>
     /// <param name="token">Cancellation token. Windows Hello prompts cannot be cancelled once shown.</param>
     Task<SecureAuthenticationResponse> SignAsync(string keyId, byte[] inputData, KeyAlgorithm algorithm, Digest digest, CancellationToken token);
 
@@ -154,8 +159,8 @@ public interface ISecureBiometric
     /// <param name="signature">The signature to verify.</param>
     /// <param name="algorithm">The key algorithm (EC or RSA). Must match the key created.
     /// Ignored on Windows.</param>
-    /// <param name="digest">The digest algorithm that was used for signing.
-    /// Ignored on Windows.</param>
+    /// <param name="digest">The digest algorithm that was used for signing (SHA1–SHA512).
+    /// <see cref="Digest.None"/> fails on iOS/macOS. Ignored on Windows.</param>
     /// <param name="token">Cancellation token.</param>
     Task<SecureAuthenticationResponse> VerifyAsync(string keyId, byte[] inputData, byte[] signature, KeyAlgorithm algorithm, Digest digest, CancellationToken token);
 }

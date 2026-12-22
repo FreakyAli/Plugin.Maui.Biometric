@@ -1,5 +1,6 @@
 ﻿using BiometricPrompt = AndroidX.Biometric.BiometricPrompt;
 using Platform = Microsoft.Maui.ApplicationModel.Platform;
+using Microsoft.Maui.ApplicationModel;
 using AndroidX.Core.Content;
 using AndroidX.Biometric;
 using Activity = AndroidX.AppCompat.App.AppCompatActivity;
@@ -95,11 +96,16 @@ internal partial class BiometricService
                 Response = new TaskCompletionSource<AuthenticationResponse>()
             };
 
-            var biometricPrompt = new BiometricPrompt(activity, executor, authCallback);
+            // BiometricPrompt must be created and started on the main thread (runs inline if already there).
+            var biometricPrompt = await MainThread.InvokeOnMainThreadAsync(() =>
+            {
+                var prompt = new BiometricPrompt(activity, executor, authCallback);
+                prompt.Authenticate(promptInfo);
+                return prompt;
+            });
 
             using (token.Register(() => biometricPrompt.CancelAuthentication()))
             {
-                biometricPrompt.Authenticate(promptInfo);
                 var response = await authCallback.Response.Task.ConfigureAwait(false);
                 return response;
             }

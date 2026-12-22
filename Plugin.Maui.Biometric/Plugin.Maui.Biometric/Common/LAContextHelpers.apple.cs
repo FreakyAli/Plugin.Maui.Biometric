@@ -7,6 +7,15 @@ internal static class LAContextHelpers
 {
     internal const string FaceIdUsageDescriptionKey = "NSFaceIDUsageDescription";
 
+    private const string DefaultLocalizedReason = "Authenticate to continue";
+
+    /// <summary>
+    /// <c>EvaluatePolicy</c> throws <c>NSInvalidArgumentException</c> for an empty reason, and the
+    /// request's <c>Title</c> defaults to <see cref="string.Empty"/>.
+    /// </summary>
+    internal static string ReasonOrDefault(string? reason) =>
+        string.IsNullOrWhiteSpace(reason) ? DefaultLocalizedReason : reason;
+
     // Error code LocalAuthentication returns when its UI service (CoreAuthUI) connection drops.
     private const nint UiServiceConnectionInvalidatedCode = -1000;
 

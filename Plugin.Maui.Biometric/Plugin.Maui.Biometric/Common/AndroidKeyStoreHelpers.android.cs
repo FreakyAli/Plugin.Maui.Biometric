@@ -209,7 +209,10 @@ internal class AndroidKeyStoreHelpers
                 (int)KeyStoreSecurityLevel.Strongbox => "StrongBox",
                 (int)KeyStoreSecurityLevel.TrustedEnvironment => "TEE",
                 (int)KeyStoreSecurityLevel.Software => "Software",
-                _ => "Software"
+                // KeyProperties.SECURITY_LEVEL_UNKNOWN_SECURE: in secure hardware, exact level not reported.
+                -1 => "Hardware-backed (unknown secure)",
+                // KeyProperties.SECURITY_LEVEL_UNKNOWN and anything newer: not provably hardware-backed.
+                _ => "Unknown"
             };
         }
         else
@@ -236,6 +239,10 @@ internal class AndroidKeyStoreHelpers
         using var keyInfo = GetKeyInfo(key);
         if (keyInfo is null)
             return null;
+
+        // A key that needs no authentication reports UserAuthenticationType 0 but accepts any prompt result.
+        if (!keyInfo.IsUserAuthenticationRequired)
+            return true;
 
         return (keyInfo.UserAuthenticationType & (int)KeyPropertiesAuthType.DeviceCredential) != 0;
     }

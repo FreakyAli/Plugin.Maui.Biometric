@@ -70,9 +70,12 @@ public sealed class CryptoKeyOptions
     /// <para><b>Android:</b> Fails (and deletes the created key) unless the key is reported as StrongBox,
     /// TEE or hardware-backed. A security level that cannot be determined counts as not hardware-backed.</para>
     /// <para><b>iOS/macOS:</b> Only satisfiable by EC P-256 keys (Secure Enclave). AES, RSA and larger EC keys
-    /// are always Keychain-backed, so requesting hardware backing for them fails.</para>
+    /// are always Keychain-backed, so requesting hardware backing for them fails. Without this option, an
+    /// EC P-256 key the Secure Enclave rejects is stored in the Keychain instead.</para>
     /// <para><b>Windows:</b> AES keys always use PasswordVault (DPAPI, software). Setting this to <c>true</c>
-    /// with AES on Windows will fail. RSA keys use Windows Hello and must pass TPM attestation.</para>
+    /// with AES on Windows will fail. RSA keys use Windows Hello and must pass TPM attestation. If attestation
+    /// is temporarily unavailable (attestation certificate not yet provisioned, or offline), the key is deleted
+    /// and creation fails with a retryable error.</para>
     /// </summary>
     public bool RequireHardwareBacking { get; set; }
 

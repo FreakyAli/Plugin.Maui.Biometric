@@ -67,7 +67,7 @@ internal static class LAContextCryptoHelpers
             : LAPolicy.DeviceOwnerAuthenticationWithBiometrics;
 
         var error = GetAvailabilityError(context, policy)
-                    ?? await EvaluatePolicyAsync(context, policy, localizedReason, token);
+                    ?? await EvaluatePolicyAsync(context, policy, LAContextHelpers.ReasonOrDefault(localizedReason), token);
 
         if (error is not null)
         {
@@ -261,6 +261,9 @@ internal static class LAContextCryptoHelpers
         if (inputData is null || inputData.Length == 0)
             return SecureAuthenticationResponse.Failure("Input data cannot be null or empty.");
 
+        if (!AppleKeychainHelpers.IsSupportedSignatureDigest(digest))
+            return SecureAuthenticationResponse.Failure(AppleKeychainHelpers.UnsupportedSignatureDigestMsg);
+
         var (context, authError) = await AuthenticateAsync(localizedReason, allowPasswordFallback, token);
         if (context is null)
             return SecureAuthenticationResponse.Failure(authError!);
@@ -305,6 +308,9 @@ internal static class LAContextCryptoHelpers
 
         if (signature is null || signature.Length == 0)
             return Task.FromResult(SecureAuthenticationResponse.Failure("Signature cannot be null or empty."));
+
+        if (!AppleKeychainHelpers.IsSupportedSignatureDigest(digest))
+            return Task.FromResult(SecureAuthenticationResponse.Failure(AppleKeychainHelpers.UnsupportedSignatureDigestMsg));
 
         try
         {

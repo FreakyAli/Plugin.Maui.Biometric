@@ -31,10 +31,6 @@ internal partial class SecureBiometricService
             return Task.FromResult(KeyOperationResult.Failure(
                 $"Hardware backing on Apple platforms requires an EC P-256 key; EC P-{options.KeySize} keys are stored in the Keychain (software-backed)."));
 
-        if (options.RequireHardwareBacking && !AppleKeychainHelpers.IsSecureEnclaveAvailable())
-            return Task.FromResult(KeyOperationResult.Failure(
-                "Hardware-backed security is required but the Secure Enclave is not available on this device."));
-
         try
         {
             // The Keychain accepts duplicate RSA/EC items with the same tag, so check up front

@@ -51,7 +51,7 @@ internal partial class BiometricService
             {
                 // The auth sheet is UI: start it from the main thread so it attaches to the active scene.
                 var callback = await MainThread.InvokeOnMainThreadAsync(
-                    () => context.EvaluatePolicyAsync(policy, request.Title));
+                    () => context.EvaluatePolicyAsync(policy, LAContextHelpers.ReasonOrDefault(request.Title)));
                 response.Status = callback.Item1
                     ? BiometricResponseStatus.Success
                     : BiometricResponseStatus.Failure;

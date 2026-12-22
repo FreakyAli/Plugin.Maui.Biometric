@@ -53,52 +53,67 @@ internal static class AppleKeychainHelpers
 
     /// <summary>
     /// Create an RSA or EC key pair.
-    /// EC keys are placed in the Secure Enclave when available; RSA keys
-    /// are placed in the Keychain with biometric access control.
+    /// EC P-256 keys are placed in the Secure Enclave when it accepts them; other keys, and EC P-256
+    /// when the Secure Enclave is unavailable and hardware backing is optional, go to the Keychain.
+    /// <para>The Secure Enclave is tried directly: whether a biometric check can run right now
+    /// (nothing enrolled, lockout) says nothing about whether the hardware exists.</para>
     /// </summary>
     internal static KeyOperationResult CreateAsymmetricKey(string keyId, CryptoKeyOptions options)
     {
         try
         {
-            // The Secure Enclave only supports EC P-256; P-384/P-521 stay in the Keychain.
-            bool useSecureEnclave = IsSecureEnclaveEligible(options) && IsSecureEnclaveAvailable();
-
-            // Secure Enclave requires the PrivateKeyUsage flag; Keychain keys follow the same
-            // RequireUserAuthentication policy as AES keys.
-            var sac = useSecureEnclave
-                ? new SecAccessControl(SecAccessible.WhenPasscodeSetThisDeviceOnly,
-                    SecAccessControlCreateFlags.PrivateKeyUsage | SecAccessControlCreateFlags.BiometryCurrentSet)
-                : BuildAccessControl(options.RequireUserAuthentication);
-
-            // Private key attributes: permanent storage, tagged by keyId, protected by SAC.
-            var privateKeyAttrs = new SecKeyParameters
+            if (IsSecureEnclaveEligible(options))
             {
-                IsPermanent = true,
-                ApplicationTag = NSData.FromString(keyId),
-                AccessControl = sac
-            };
+                var seError = TryCreateKeyPair(keyId, options, useSecureEnclave: true);
+                if (seError is null)
+                    return KeyOperationResult.Success("Secure Enclave", "Key created in Secure Enclave.");
 
-            var keyParams = new SecKeyGenerationParameters
-            {
-                KeyType = MapKeyType(options.Algorithm),
-                KeySizeInBits = options.KeySize,
-                PrivateKeyAttrs = privateKeyAttrs
-            };
+                if (options.RequireHardwareBacking)
+                    return KeyOperationResult.Failure(
+                        $"Hardware-backed security is required but the Secure Enclave key could not be created: {seError}");
+            }
 
-            if (useSecureEnclave)
-                keyParams.TokenID = SecTokenID.SecureEnclave;
-
-            using var key = SecKey.CreateRandomKey(keyParams, out NSError? keyError);
-            if (key is null)
-                return KeyOperationResult.Failure($"Failed to create key: {keyError?.GetErrorMessage()}");
-
-            var level = useSecureEnclave ? "Secure Enclave" : "Keychain";
-            return KeyOperationResult.Success(level, $"Key created in {level}.");
+            var error = TryCreateKeyPair(keyId, options, useSecureEnclave: false);
+            return error is null
+                ? KeyOperationResult.Success("Keychain", "Key created in Keychain.")
+                : KeyOperationResult.Failure($"Failed to create key: {error}");
         }
         catch (Exception ex)
         {
             return KeyOperationResult.Failure($"Key creation error: {ex.GetFullMessage()}");
         }
+    }
+
+    /// <summary>Creates and stores the key pair; returns <c>null</c> on success or the error message.</summary>
+    private static string? TryCreateKeyPair(string keyId, CryptoKeyOptions options, bool useSecureEnclave)
+    {
+        // Secure Enclave requires the PrivateKeyUsage flag; Keychain keys follow the same
+        // RequireUserAuthentication policy as AES keys.
+        var sac = useSecureEnclave
+            ? new SecAccessControl(SecAccessible.WhenPasscodeSetThisDeviceOnly,
+                SecAccessControlCreateFlags.PrivateKeyUsage | SecAccessControlCreateFlags.BiometryCurrentSet)
+            : BuildAccessControl(options.RequireUserAuthentication);
+
+        // Private key attributes: permanent storage, tagged by keyId, protected by SAC.
+        var privateKeyAttrs = new SecKeyParameters
+        {
+            IsPermanent = true,
+            ApplicationTag = NSData.FromString(keyId),
+            AccessControl = sac
+        };
+
+        var keyParams = new SecKeyGenerationParameters
+        {
+            KeyType = MapKeyType(options.Algorithm),
+            KeySizeInBits = options.KeySize,
+            PrivateKeyAttrs = privateKeyAttrs
+        };
+
+        if (useSecureEnclave)
+            keyParams.TokenID = SecTokenID.SecureEnclave;
+
+        using var key = SecKey.CreateRandomKey(keyParams, out NSError? keyError);
+        return key is null ? keyError?.GetErrorMessage() ?? "Unknown Security error." : null;
     }
 
     // ─── Key Deletion ─────────────────────────────────────────────────────────
@@ -306,23 +321,6 @@ internal static class AppleKeychainHelpers
     internal static bool IsSecureEnclaveEligible(CryptoKeyOptions options) =>
         options.Algorithm == KeyAlgorithm.Ec && options.KeySize == 256;
 
-    /// <summary>
-    /// Returns <c>true</c> when the device has a Secure Enclave and biometrics enrolled
-    /// (A7+ / T1/T2 chip / Apple Silicon).
-    /// </summary>
-    internal static bool IsSecureEnclaveAvailable()
-    {
-        try
-        {
-            using var context = new LAContext();
-            return context.CanEvaluatePolicy(LAPolicy.DeviceOwnerAuthenticationWithBiometrics, out _);
-        }
-        catch
-        {
-            return false;
-        }
-    }
-
     // ─── Access Control ───────────────────────────────────────────────────────
 
     private static SecAccessControl BuildAccessControl(bool requireBiometric)
@@ -354,6 +352,12 @@ internal static class AppleKeychainHelpers
                 "RSA encryption requires OAEP or PKCS1 padding.")
         };
 
+    internal const string UnsupportedSignatureDigestMsg =
+        "Signing requires a SHA digest (Sha1, Sha224, Sha256, Sha384 or Sha512).";
+
+    internal static bool IsSupportedSignatureDigest(Digest digest) =>
+        digest is Digest.Sha1 or Digest.Sha224 or Digest.Sha256 or Digest.Sha384 or Digest.Sha512;
+
     /// <summary>Maps algorithm + digest to the correct signing algorithm constant.</summary>
     internal static SecKeyAlgorithm MapSignatureAlgorithm(KeyAlgorithm algorithm, Digest digest) =>
         algorithm switch
@@ -361,16 +365,20 @@ internal static class AppleKeychainHelpers
             KeyAlgorithm.Ec => digest switch
             {
                 Digest.Sha1 => SecKeyAlgorithm.EcdsaSignatureMessageX962Sha1,
+                Digest.Sha224 => SecKeyAlgorithm.EcdsaSignatureMessageX962Sha224,
+                Digest.Sha256 => SecKeyAlgorithm.EcdsaSignatureMessageX962Sha256,
                 Digest.Sha384 => SecKeyAlgorithm.EcdsaSignatureMessageX962Sha384,
                 Digest.Sha512 => SecKeyAlgorithm.EcdsaSignatureMessageX962Sha512,
-                _ => SecKeyAlgorithm.EcdsaSignatureMessageX962Sha256
+                _ => throw new ArgumentOutOfRangeException(nameof(digest), digest, UnsupportedSignatureDigestMsg)
             },
             KeyAlgorithm.Rsa => digest switch
             {
                 Digest.Sha1 => SecKeyAlgorithm.RsaSignatureMessagePkcs1v15Sha1,
+                Digest.Sha224 => SecKeyAlgorithm.RsaSignatureMessagePkcs1v15Sha224,
+                Digest.Sha256 => SecKeyAlgorithm.RsaSignatureMessagePkcs1v15Sha256,
                 Digest.Sha384 => SecKeyAlgorithm.RsaSignatureMessagePkcs1v15Sha384,
                 Digest.Sha512 => SecKeyAlgorithm.RsaSignatureMessagePkcs1v15Sha512,
-                _ => SecKeyAlgorithm.RsaSignatureMessagePkcs1v15Sha256
+                _ => throw new ArgumentOutOfRangeException(nameof(digest), digest, UnsupportedSignatureDigestMsg)
             },
             _ => SecKeyAlgorithm.EcdsaSignatureMessageX962Sha256
         };

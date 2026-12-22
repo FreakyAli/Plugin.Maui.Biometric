@@ -1,5 +1,6 @@
 using BiometricPrompt = AndroidX.Biometric.BiometricPrompt;
 using Platform = Microsoft.Maui.ApplicationModel.Platform;
+using Microsoft.Maui.ApplicationModel;
 using Activity = AndroidX.AppCompat.App.AppCompatActivity;
 using BiometricManager = AndroidX.Biometric.BiometricManager;
 using Java.Util.Concurrent;
@@ -19,6 +20,9 @@ internal static class BiometricPromptHelpers
     ensure your Activity is of the right type and that
     its not null when you call this method
     """;
+
+    private const string DefaultPromptTitle = "Authenticate";
+    private const string DefaultNegativeText = "Cancel";
 
     internal const string ExecutorErrorMsg = """
     Your Platform.CurrentActivity's main executor could not be obtained,
@@ -144,8 +148,10 @@ internal static class BiometricPromptHelpers
             ? BiometricManager.Authenticators.BiometricStrong
             : BiometricManager.Authenticators.BiometricWeak;
 
+        // AndroidX throws on Build() for an empty title, or an empty negative text when the
+        // device credential is not offered; both default to string.Empty on the request.
         var builder = new BiometricPrompt.PromptInfo.Builder()
-            .SetTitle(request.Title)
+            .SetTitle(string.IsNullOrWhiteSpace(request.Title) ? DefaultPromptTitle : request.Title)
             .SetSubtitle(request.Subtitle)
             .SetDescription(request.Description);
 
@@ -158,7 +164,8 @@ internal static class BiometricPromptHelpers
         }
         else
         {
-            builder.SetNegativeButtonText(request.NegativeText);
+            builder.SetNegativeButtonText(
+                string.IsNullOrWhiteSpace(request.NegativeText) ? DefaultNegativeText : request.NegativeText);
             builder.SetAllowedAuthenticators(strength);
         }
 
@@ -205,7 +212,11 @@ internal static class BiometricPromptHelpers
                     $"{nameof(CryptoKeyOptions)}.{nameof(CryptoKeyOptions.AllowDeviceCredentialUnlock)} = true.");
 
             using var cipher = InitCipher(request, mode, key);
-            return await AuthenticateWithCipherAsync(request, cipher, token);
+
+            // BiometricPrompt registers lifecycle observers and commits fragment transactions,
+            // so it must be created and started on the main thread (runs inline if already there).
+            return await MainThread.InvokeOnMainThreadAsync(
+                () => AuthenticateWithCipherAsync(request, cipher, token));
         }
         catch (UnrecoverableKeyException)
         {
