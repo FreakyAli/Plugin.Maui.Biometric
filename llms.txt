@@ -1,0 +1,27 @@
+# Plugin.Maui.Biometric
+
+> A .NET MAUI plugin for biometric authentication (fingerprint, face, Face ID / Touch ID, Windows Hello) on Android (API 26+), iOS (15+), Mac Catalyst (17+) and Windows (10.0.17763+), through one interface: `IBiometric`. NuGet package: `Plugin.Maui.Biometric`. Namespace: `Plugin.Maui.Biometric`.
+
+Key facts for generating code:
+
+- Get the service with `BiometricAuthenticationService.Default`, or register it: `builder.Services.AddSingleton<IBiometric>(BiometricAuthenticationService.Default);`.
+- `IBiometric` has `GetAuthenticationStatusAsync(AuthenticatorStrength authStrength = Strong)`, `AuthenticateAsync(AuthenticationRequest request, CancellationToken token)`, `GetEnrolledBiometricTypesAsync()` and `IsPlatformSupported`.
+- `AuthenticateAsync` returns an `AuthenticationResponse` (`Status`, `AuthenticationType`, `ErrorMsg`); check `Status == BiometricResponseStatus.Success`. Failures are returned, not thrown.
+- Always set `AuthenticationRequest.Title` (required on Android and iOS/macOS) and `NegativeText` (required on Android when `AllowPasswordAuth` is `false`). `Description` is the prompt message on Windows.
+- `AllowPasswordAuth = true` offers the device PIN/pattern/password/passcode as a fallback (not on Windows). On Android 9–10 it fails with `AuthStrength = Strong`; use `Weak` there.
+- `AuthStrength` (`Strong` = Class 3, `Weak` = Class 2) applies to Android only.
+- Android needs `<uses-permission android:name="android.permission.USE_BIOMETRIC" />` and an `AppCompatActivity` (the default MAUI `MainActivity` is one). iOS/Mac Catalyst need `NSFaceIDUsageDescription` in `Info.plist`. No runtime permission requests.
+- Call `AuthenticateAsync` from the UI thread. The cancellation token dismisses the prompt on Android and iOS/macOS; it is ignored on Windows.
+- On target frameworks other than Android, iOS, Mac Catalyst and Windows, `IsPlatformSupported` is `false` and the methods throw `NotImplementedException`.
+
+## Docs
+
+- [Getting started](https://raw.githubusercontent.com/FreakyAli/Plugin.Maui.Biometric/master/docs/getting-started.md): install, platform setup, service registration, a complete sign-in example
+- [API reference](https://raw.githubusercontent.com/FreakyAli/Plugin.Maui.Biometric/master/docs/api-reference.md): every public type, member and enum value
+- [Platform behavior](https://raw.githubusercontent.com/FreakyAli/Plugin.Maui.Biometric/master/docs/platform-behavior.md): what each request property, status value and result means on Android, iOS/macOS and Windows
+
+## Optional
+
+- [Sample app](https://github.com/FreakyAli/Plugin.Maui.Biometric/tree/master/Plugin.Maui.Biometric/Samples): a MAUI app that checks status, lists enrolled types and authenticates
+- [NuGet package](https://www.nuget.org/packages/Plugin.Maui.Biometric)
+- [Wiki](https://github.com/FreakyAli/Plugin.Maui.Biometric/wiki)
